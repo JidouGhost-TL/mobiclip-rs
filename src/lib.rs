@@ -1,25 +1,26 @@
 //! # mobiclip
 //!
-//! Pure Rust, zero-dependency, byte-exact decoder for **ActImagine
-//! Mobiclip GBA v1** audio and native BGR555 video, as embedded in 35
-//! retail Game Boy Advance games (188 verified streams).
+//! Pure Rust, zero-dependency, byte-exact decoder for **ActImagine Mobiclip
+//! GBA v1** (35 retail GBA games, 188 verified streams) and **ActImagine
+//! Mobiclip GBA v2** (*Game Boy Advance Video* 64 MiB `VXGB` / `VX++`
+//! cartridges), plus full generation detection across all 32 retail *Game Boy
+//! Advance Video* cartridges.
 //!
 //! ## Features
 //! - **Zero dependencies**, `#![deny(unsafe_code)]`, `no_std` compatible
 //!   (`std`/`alloc` are optional cargo features).
-//! - **Container**: 32-byte little-endian stream header, zero-allocation
-//!   [`MobiclipStreamView`] frame tables, and a ROM stream scanner with
-//!   zero false positives.
-//! - **Audio**: bit-exact 2-bit IMA-style ADPCM (`codec_id == 2`) with
-//!   the wrapping `89 x 4` delta table, no predictor clamp, and
-//!   DirectSound `i8` output, plus raw PCM16 downshift (`codec_id == 0`).
-//! - **Video**: quarter-resolution BTC I-frames with 4x BGR555 bilinear
-//!   upsampling, hierarchical binary-tree P-frames (skip, motion copy,
-//!   splits, motion-plus-residual, solid fill, two-pixel literals), and
-//!   the Type 2 8x8-boundary deblocking post-filter.
+//! - **Mobiclip GBA v1**: 32-byte little-endian stream header, zero-allocation
+//!   [`MobiclipStreamView`] frame tables, ROM stream scanner, bit-exact 2-bit
+//!   IMA-style ADPCM (`codec_id == 2`), raw PCM16 downshift (`codec_id == 0`),
+//!   and native BGR555 BTC I-frames, binary-tree P-frames, and 8×8 deblocking.
+//! - **Mobiclip GBA v2 (`v2`)**: hardware-accurate 64 MiB **GBA Matrix**
+//!   bank-switching mapper ([`v2::GbaMatrixMapper`]), zero-copy `VXGB` / `VX++`
+//!   stream parser ([`v2::VxgbStreamView`]), Majesco `SFCD` archive parser
+//!   ([`v2::SfcdArchive`]), and bit-exact **ActImagine FastAudio** 8-pole LPC
+//!   decoder ([`v2::FastAudioDecoder`]).
 //! - **Golden tested**: decoded output is verified byte-for-byte
 //!   (`assert_eq!`, zero tolerance) against the real ARM7TDMI decoder
-//!   routines executed in an ARM emulator on clean-room synthetic frames.
+//!   routines executed in an ARM emulator on clean-room synthetic inputs.
 //!
 //! ## Example
 //! ```rust
@@ -38,19 +39,26 @@ extern crate alloc;
 pub mod audio;
 pub mod container;
 pub mod error;
+pub mod v2;
 pub mod version;
 pub mod video;
 
+#[cfg(feature = "alloc")]
+pub use audio::decode_adpcm2_channel_vec;
 pub use audio::{
     decode_adpcm2_channel, decode_pcm16_to_i8, i8_to_i16_wav, AudioDecoder, AudioDecoderState,
     DELTA_TABLE, IMA_STEP_TABLE,
 };
 #[cfg(feature = "alloc")]
-pub use audio::decode_adpcm2_channel_vec;
-pub use container::{MobiclipHeader, MobiclipStreamView, HEADER_SIZE};
-#[cfg(feature = "alloc")]
 pub use container::{scan_mobiclip_streams, StreamInfo};
+pub use container::{MobiclipHeader, MobiclipStreamView, HEADER_SIZE};
 pub use error::{Error, Result};
+#[cfg(feature = "alloc")]
+pub use v2::{scan_vxgb_streams, VxgbStreamInfo};
+pub use v2::{
+    fastaudio_packet_size, FastAudioCodebook, FastAudioDecoder, GbaMatrixMapper, SfcdArchive,
+    SfcdEntry, VxgbHeader, VxgbStreamView, FASTAUDIO_CODEBOOK_SIZE, FASTAUDIO_SAMPLES_PER_FRAME,
+};
 pub use version::MobiclipVersion;
 pub use video::{
     apply_deblock, bgr555_avg, bgr555_to_rgb888, bgr555_to_rgba8888, decode_frame, decode_iframe,

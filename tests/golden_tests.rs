@@ -318,3 +318,200 @@ fn synthetic_stream_scan_roundtrip() {
     assert_eq!(view.video_frames().count(), 2);
     assert_eq!(view.video_frame_type(1).unwrap(), 1);
 }
+
+// =====================================================================
+// Mobiclip GBA v2: ActImagine FastAudio (strict 0-tolerance ARM golden)
+// =====================================================================
+
+fn fastaudio_case(input: &[u8], expected: &[u8], label: &str) {
+    let cb = mobiclip::FastAudioCodebook::parse(include_bytes!("golden/fastaudio_synth_cb.bin"))
+        .unwrap();
+    let mut dec = mobiclip::FastAudioDecoder::new(cb);
+    let mut out = vec![0i8; expected.len()];
+    let (consumed, written) = dec.decode_stream_into(input, &mut out).unwrap();
+    assert_eq!(consumed, input.len(), "{label} consumed bytes");
+    assert_eq!(written, expected.len(), "{label} sample count");
+    let got: Vec<u8> = out.iter().map(|&s| s as u8).collect();
+    assert_eq!(got.as_slice(), expected, "{label} byte-exact mismatch");
+}
+
+#[test]
+fn golden_v2_fastaudio_keyframe_m0() {
+    fastaudio_case(
+        include_bytes!("golden/fastaudio_keyframe_m0_in.bin"),
+        include_bytes!("golden/fastaudio_keyframe_m0_out.bin"),
+        "fastaudio_keyframe_m0",
+    );
+}
+
+#[test]
+fn golden_v2_fastaudio_keyframe_m1() {
+    fastaudio_case(
+        include_bytes!("golden/fastaudio_keyframe_m1_in.bin"),
+        include_bytes!("golden/fastaudio_keyframe_m1_out.bin"),
+        "fastaudio_keyframe_m1",
+    );
+}
+
+#[test]
+fn golden_v2_fastaudio_keyframe_m2() {
+    fastaudio_case(
+        include_bytes!("golden/fastaudio_keyframe_m2_in.bin"),
+        include_bytes!("golden/fastaudio_keyframe_m2_out.bin"),
+        "fastaudio_keyframe_m2",
+    );
+}
+
+#[test]
+fn golden_v2_fastaudio_keyframe_m3() {
+    fastaudio_case(
+        include_bytes!("golden/fastaudio_keyframe_m3_in.bin"),
+        include_bytes!("golden/fastaudio_keyframe_m3_out.bin"),
+        "fastaudio_keyframe_m3",
+    );
+}
+
+#[test]
+fn golden_v2_fastaudio_seq_unvoiced() {
+    fastaudio_case(
+        include_bytes!("golden/fastaudio_seq_unvoiced_in.bin"),
+        include_bytes!("golden/fastaudio_seq_unvoiced_out.bin"),
+        "fastaudio_seq_unvoiced",
+    );
+}
+
+#[test]
+fn golden_v2_fastaudio_seq_pitched() {
+    fastaudio_case(
+        include_bytes!("golden/fastaudio_seq_pitched_in.bin"),
+        include_bytes!("golden/fastaudio_seq_pitched_out.bin"),
+        "fastaudio_seq_pitched",
+    );
+}
+
+#[test]
+fn golden_v2_fastaudio_seq_clamp() {
+    fastaudio_case(
+        include_bytes!("golden/fastaudio_seq_clamp_in.bin"),
+        include_bytes!("golden/fastaudio_seq_clamp_out.bin"),
+        "fastaudio_seq_clamp",
+    );
+}
+
+// =====================================================================
+// Mobiclip GBA v2: Matrix 64 MiB mapper, VXGB/VX++, SFCD, version detect
+// =====================================================================
+
+#[test]
+fn v2_matrix_mapper_sector_transfer() {
+    let mut rom = vec![0u8; 4096];
+    for (i, b) in rom[1024..2048].iter_mut().enumerate() {
+        *b = (i & 0xFF) as u8;
+    }
+    let mut mapper = mobiclip::GbaMatrixMapper::new(&rom);
+    assert_eq!(
+        mobiclip::GbaMatrixMapper::bus_addr_to_offset(0x0B35_122C),
+        Some(0x0335_122C)
+    );
+    mapper.map_sectors(0x0800_0400, 0x0800_1800, 2).unwrap();
+    assert_eq!(&mapper.window()[0x0800..0x0C00], &rom[1024..2048]);
+}
+
+#[test]
+fn v2_vxgb_synthetic_container_and_audio() {
+    let cb = include_bytes!("golden/fastaudio_synth_cb.bin");
+    let pkt = include_bytes!("golden/fastaudio_keyframe_m3_in.bin");
+    let expected = include_bytes!("golden/fastaudio_keyframe_m3_out.bin");
+
+    // Build a minimal 512B-aligned VXGB stream: header(0x800) + video(0x200) + audio(cb + pkt) + chapters
+    let aud_off = 0x0A00u32;
+    let ch_off = aud_off + 0x0E00;
+    let mut buf = vec![0u8; (ch_off as usize) + 16];
+    buf[0..4].copy_from_slice(&mobiclip::v2::MAGIC_VXGB);
+    buf[4..8].copy_from_slice(&120u32.to_le_bytes()); // num_frames
+    buf[8..12].copy_from_slice(&240u32.to_le_bytes());
+    buf[12..16].copy_from_slice(&160u32.to_le_bytes());
+    buf[16..20].copy_from_slice(&12483u32.to_le_bytes());
+    buf[24..28].copy_from_slice(&0x4000u32.to_le_bytes());
+    buf[28..32].copy_from_slice(&aud_off.to_le_bytes());
+    buf[32..36].copy_from_slice(&ch_off.to_le_bytes());
+
+    let a_start = aud_off as usize;
+    buf[a_start..a_start + cb.len()].copy_from_slice(cb);
+    buf[a_start + cb.len()..a_start + cb.len() + pkt.len()].copy_from_slice(pkt);
+    buf[ch_off as usize..ch_off as usize + 4].copy_from_slice(&2u32.to_le_bytes());
+    buf[ch_off as usize + 4..ch_off as usize + 8].copy_from_slice(&0u32.to_le_bytes());
+    buf[ch_off as usize + 8..ch_off as usize + 12].copy_from_slice(&60u32.to_le_bytes());
+
+    let view = mobiclip::VxgbStreamView::parse_at(&buf, 0).unwrap();
+    assert_eq!(view.header.width, 240);
+    assert_eq!(view.header.audio_sample_rate, 12483);
+    assert_eq!(view.chapter_count().unwrap(), 2);
+    assert_eq!(view.chapter_start_frame(1).unwrap(), 60);
+
+    let mut dec = view.fastaudio_decoder().unwrap();
+    let mut pcm = [0i8; 512];
+    let used = dec.decode_frame(view.fastaudio_packets(), &mut pcm).unwrap();
+    assert_eq!(used, 10);
+    let got: Vec<u8> = pcm.iter().map(|&s| s as u8).collect();
+    assert_eq!(got.as_slice(), &expected[..]);
+
+    #[cfg(feature = "alloc")]
+    {
+        let found = mobiclip::scan_vxgb_streams(&buf);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].offset, 0);
+    }
+}
+
+#[test]
+fn v2_sfcd_synthetic_archive_and_detect() {
+    let mut rom = vec![0u8; 256];
+    let off = 0x20usize;
+    rom[off..off + 4].copy_from_slice(&mobiclip::v2::MAGIC_SFCD);
+    // dir_size = 32 -> data_base = off + 8 + 32 = 0x48
+    rom[off + 4..off + 6].copy_from_slice(&32u16.to_le_bytes());
+    rom[off + 8..off + 12].copy_from_slice(&1u32.to_le_bytes());
+    // Entry 0: size=4, rel_off=0, name="movie_1.mmstr\0"
+    rom[off + 12..off + 16].copy_from_slice(&4u32.to_le_bytes());
+    rom[off + 16..off + 20].copy_from_slice(&0u32.to_le_bytes());
+    rom[off + 20..off + 34].copy_from_slice(b"movie_1.mmstr\0");
+    rom[0x48..0x4C].copy_from_slice(&[1, 2, 3, 4]);
+
+    let arch = mobiclip::SfcdArchive::find_in_rom(&rom).unwrap();
+    assert_eq!(arch.file_count(), 1);
+    let entries: Vec<_> = arch.entries().map(Result::unwrap).collect();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].name, "movie_1.mmstr");
+    assert_eq!(entries[0].data, &[1, 2, 3, 4]);
+    assert_eq!(
+        MobiclipVersion::detect_from_bytes(&rom),
+        Some(MobiclipVersion::GbaVideoMajescoV2)
+    );
+}
+
+#[test]
+fn version_detect_v2_and_majesco_v1_and_v1_video() {
+    let mut v2 = vec![0u8; 512];
+    v2[0..16].copy_from_slice(&mobiclip::version::SIG_V2_FASTAUDIO);
+    v2[64..80].copy_from_slice(&mobiclip::version::SIG_V2_ELIAS);
+    assert_eq!(MobiclipVersion::detect_from_bytes(&v2), Some(MobiclipVersion::GbaV2));
+    assert!(MobiclipVersion::GbaV2.is_actimagine_mobiclip());
+
+    let mut mj1 = vec![0u8; 512];
+    mj1[0..12].copy_from_slice(b"StreamBase::");
+    mj1[64..81].copy_from_slice(b"SoundPlayer_ADPCM");
+    assert_eq!(
+        MobiclipVersion::detect_from_bytes(&mj1),
+        Some(MobiclipVersion::GbaVideoMajescoV1)
+    );
+    assert!(!MobiclipVersion::GbaVideoMajescoV1.is_actimagine_mobiclip());
+
+    let mut v1v = vec![0u8; 512];
+    v1v[100..112].copy_from_slice(&mobiclip::version::SIG_V1_VIDEO_BTC);
+    assert_eq!(
+        MobiclipVersion::detect_from_bytes(&v1v),
+        Some(MobiclipVersion::GbaV1Video)
+    );
+    assert!(MobiclipVersion::GbaV1Video.is_actimagine_mobiclip());
+}

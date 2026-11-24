@@ -1,10 +1,10 @@
 # mobiclip
 
-**Pure Rust, zero-dependency, byte-exact decoder for ActImagine Mobiclip (GBA v1 Audio + BGR555 Video).**
+**Pure Rust, zero-dependency, byte-exact decoder for ActImagine Mobiclip (GBA v1 Audio + BGR555 Video, GBA v2 `VXGB`/`VX++` + FastAudio, and GBA Video Containers).**
 
 > **Looking for a ready-to-use GBA reverse-engineering CLI?** [`gbakit`](https://github.com/JidouGhost-TL/gbakit) at https://github.com/JidouGhost-TL/gbakit
 
-This crate implements the ActImagine Mobiclip GBA v1 codec found in 35 retail GBA games (188 verified streams), with byte-exact `libmgba`-class ARM7TDMI golden tests, `no_std` support, and zero external dependencies.
+This crate implements the **ActImagine Mobiclip GBA v1** codec found in 35 retail GBA games (188 verified streams) and **ActImagine Mobiclip GBA v2** (`VXGB` / `VX++` container, 64 MiB GBA Matrix mapper, and byte-exact **FastAudio** LPC/CELP decoder) from the 64 MiB DreamWorks *Game Boy Advance Video* cartridges, plus full generation detection across all 32 retail *Game Boy Advance Video* cartridges — with byte-exact ARM7TDMI golden tests, `no_std` support, and zero external dependencies.
 
 ## Features
 
