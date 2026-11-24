@@ -80,84 +80,109 @@ pub fn decode_iframe(frame: &[u8], fb: &mut [u16], width: u32, height: u32) -> R
     if w == 0 || h == 0 || !w.is_multiple_of(16) || !h.is_multiple_of(16) {
         return Err(Error::InvalidDimensions { width, height });
     }
-    if fb.len() < w * h {
+    let total_pixels = w
+        .checked_mul(h)
+        .ok_or(Error::InvalidDimensions { width, height })?;
+    if fb.len() < total_pixels {
         return Err(Error::UnexpectedEof);
     }
     let expected = (w / 16) * (h / 16) * 8;
     if frame.len() < expected {
         return Err(Error::UnexpectedEof);
     }
-    fb[..w * h].fill(0);
+    let fb = &mut fb[..total_pixels];
 
     // Stage 1: sparse 4x4 BTC grid per 16x16 macroblock.
-    let mut pos = 0usize;
+    let (blocks, _) = frame[..expected].as_chunks::<8>();
+    let mut block_iter = blocks.iter();
     for by in (0..h).step_by(16) {
         for bx in (0..w).step_by(16) {
-            let c0 = u16::from_le_bytes([frame[pos], frame[pos + 1]]);
-            let c1 = u16::from_le_bytes([frame[pos + 2], frame[pos + 3]]);
-            let bits = u32::from_le_bytes([
-                frame[pos + 4],
-                frame[pos + 5],
-                frame[pos + 6],
-                frame[pos + 7],
-            ]);
-            pos += 8;
+            let blk = block_iter.next().ok_or(Error::UnexpectedEof)?;
+            let c0 = u16::from_le_bytes([blk[0], blk[1]]);
+            let c1 = u16::from_le_bytes([blk[2], blk[3]]);
+            let mut bits = u32::from_le_bytes([blk[4], blk[5], blk[6], blk[7]]);
             let pal = palette(c0, c1);
             for sy in 0..4usize {
-                let row = (by + sy * 4) * w + bx;
-                for sx in 0..4usize {
-                    let idx = ((bits >> (2 * (sy * 4 + sx))) & 3) as usize;
-                    fb[row + sx * 4] = pal[idx];
-                }
+                let row_start = (by + sy * 4) * w + bx;
+                let row = &mut fb[row_start..row_start + 16];
+                row[0] = pal[(bits & 3) as usize];
+                bits >>= 2;
+                row[4] = pal[(bits & 3) as usize];
+                bits >>= 2;
+                row[8] = pal[(bits & 3) as usize];
+                bits >>= 2;
+                row[12] = pal[(bits & 3) as usize];
+                bits >>= 2;
             }
         }
     }
 
     // Stage 2: horizontal 4x interpolation on sparse rows.
     for y in (0..h).step_by(4) {
-        let row = y * w;
+        let row = &mut fb[y * w..(y + 1) * w];
         let mut x = 0usize;
         while x + 4 < w {
-            let p0 = fb[row + x];
-            let p4 = fb[row + x + 4];
+            let p0 = row[x];
+            let p4 = row[x + 4];
             let p2 = bgr555_avg(p0, p4);
-            fb[row + x + 2] = p2;
-            fb[row + x + 1] = bgr555_avg(p0, p2);
-            fb[row + x + 3] = bgr555_avg_second(p2, p4);
+            row[x + 1] = bgr555_avg(p0, p2);
+            row[x + 2] = p2;
+            row[x + 3] = bgr555_avg_second(p2, p4);
             x += 4;
         }
-        let last = fb[row + w - 4];
-        fb[row + w - 3] = last;
-        fb[row + w - 2] = last;
-        fb[row + w - 1] = last;
+        let last = row[w - 4];
+        row[w - 3] = last;
+        row[w - 2] = last;
+        row[w - 1] = last;
     }
 
-    // Stage 3: vertical 4x interpolation, packed two pixels at a time
+    // Stage 3: row-major vertical 4x interpolation, packed two pixels at a time
     // exactly like the ARM `u32` code (see `bgr555_avg_packed`).
-    for x in (0..w).step_by(2) {
-        let mut y = 0usize;
-        while y + 4 < h {
-            let pack = |fb: &[u16], yy: usize| -> u32 {
-                (fb[yy * w + x] as u32) | ((fb[yy * w + x + 1] as u32) << 16)
-            };
-            let p0 = pack(fb, y);
-            let p4 = pack(fb, y + 4);
+    let mut y = 0usize;
+    while y + 4 < h {
+        let (head, tail) = fb.split_at_mut((y + 1) * w);
+        let r0 = &head[y * w..(y + 1) * w];
+        let (r1, tail) = tail.split_at_mut(w);
+        let (r2, tail) = tail.split_at_mut(w);
+        let (r3, tail) = tail.split_at_mut(w);
+        let r4 = &tail[..w];
+
+        let (r0_pairs, _) = r0.as_chunks::<2>();
+        let (r4_pairs, _) = r4.as_chunks::<2>();
+        let (r1_pairs, _) = r1.as_chunks_mut::<2>();
+        let (r2_pairs, _) = r2.as_chunks_mut::<2>();
+        let (r3_pairs, _) = r3.as_chunks_mut::<2>();
+
+        for ((((&p0_pair, &p4_pair), d1), d2), d3) in r0_pairs
+            .iter()
+            .zip(r4_pairs.iter())
+            .zip(r1_pairs.iter_mut())
+            .zip(r2_pairs.iter_mut())
+            .zip(r3_pairs.iter_mut())
+        {
+            let p0 = (p0_pair[0] as u32) | ((p0_pair[1] as u32) << 16);
+            let p4 = (p4_pair[0] as u32) | ((p4_pair[1] as u32) << 16);
             let p2 = bgr555_avg_packed(p0, p4);
             let y1 = bgr555_avg_packed(p0, p2);
             let y3 = bgr555_avg_packed_second(p2, p4);
-            for (yy, val) in [(y + 2, p2), (y + 1, y1), (y + 3, y3)] {
-                fb[yy * w + x] = val as u16;
-                fb[yy * w + x + 1] = (val >> 16) as u16;
-            }
-            y += 4;
+            d1[0] = y1 as u16;
+            d1[1] = (y1 >> 16) as u16;
+            d2[0] = p2 as u16;
+            d2[1] = (p2 >> 16) as u16;
+            d3[0] = y3 as u16;
+            d3[1] = (y3 >> 16) as u16;
         }
-        let last0 = fb[(h - 4) * w + x];
-        let last1 = fb[(h - 4) * w + x + 1];
-        for dy in 1..4usize {
-            fb[(h - 4 + dy) * w + x] = last0;
-            fb[(h - 4 + dy) * w + x + 1] = last1;
-        }
+        y += 4;
     }
+
+    // Replicate row `h - 4` into rows `h - 3..h`.
+    let (head, tail) = fb.split_at_mut((h - 3) * w);
+    let last_row = &head[(h - 4) * w..(h - 3) * w];
+    let (r1, tail) = tail.split_at_mut(w);
+    let (r2, r3) = tail.split_at_mut(w);
+    r1.copy_from_slice(last_row);
+    r2.copy_from_slice(last_row);
+    r3.copy_from_slice(last_row);
     Ok(())
 }
 
@@ -183,6 +208,7 @@ impl<'a> BitReader<'a> {
         }
     }
 
+    #[inline(always)]
     fn bit(&mut self) -> Result<u32> {
         if self.remaining == 0 {
             let b = self
@@ -238,17 +264,33 @@ impl PState<'_> {
         self.prev[cy * self.width + cx]
     }
 
+    #[inline]
+    fn skip_block(&mut self, x: usize, y: usize, w: usize, h: usize) {
+        let stride = self.width;
+        let mut off = y * stride + x;
+        for _ in 0..h {
+            self.dst[off..off + w].copy_from_slice(&self.prev[off..off + w]);
+            off += stride;
+        }
+    }
+
     fn copy_block(&mut self, x: usize, y: usize, w: usize, h: usize, dx: i32, dy: i32) {
         let sx = x as i32 + dx;
         let sy = y as i32 + dy;
         // Fast path: the whole source rectangle is inside the frame, so
         // each row is one contiguous slice copy.
-        if sx >= 0 && sy >= 0 && sx + w as i32 <= self.width as i32 && sy + h as i32 <= self.height as i32 {
-            let (sx, sy) = (sx as usize, sy as usize);
-            for row in 0..h {
-                let src = (sy + row) * self.width + sx;
-                let dst = (y + row) * self.width + x;
+        if sx >= 0
+            && sy >= 0
+            && sx + w as i32 <= self.width as i32
+            && sy + h as i32 <= self.height as i32
+        {
+            let stride = self.width;
+            let mut src = (sy as usize) * stride + (sx as usize);
+            let mut dst = y * stride + x;
+            for _ in 0..h {
                 self.dst[dst..dst + w].copy_from_slice(&self.prev[src..src + w]);
+                src += stride;
+                dst += stride;
             }
             return;
         }
@@ -264,7 +306,7 @@ impl PState<'_> {
         let leaf = w * h == 2;
         if self.bits.bit()? == 0 {
             if self.bits.bit()? == 0 {
-                self.copy_block(x, y, w, h, 0, 0);
+                self.skip_block(x, y, w, h);
             } else {
                 let (dx, dy) = self.motion()?;
                 self.copy_block(x, y, w, h, dx, dy);
@@ -328,14 +370,23 @@ impl PState<'_> {
         let (x, y, w, h) = rect;
         let sx = x as i32 + dx;
         let sy = y as i32 + dy;
-        if sx >= 0 && sy >= 0 && sx + w as i32 <= self.width as i32 && sy + h as i32 <= self.height as i32 {
-            let (sx, sy) = (sx as usize, sy as usize);
-            for row in 0..h {
-                let src = (sy + row) * self.width + sx;
-                let dst = (y + row) * self.width + x;
-                for col in 0..w {
-                    self.dst[dst + col] = self.prev[src + col].wrapping_add(delta);
+        if sx >= 0
+            && sy >= 0
+            && sx + w as i32 <= self.width as i32
+            && sy + h as i32 <= self.height as i32
+        {
+            let stride = self.width;
+            let mut src = (sy as usize) * stride + (sx as usize);
+            let mut dst = y * stride + x;
+            for _ in 0..h {
+                for (d, &s) in self.dst[dst..dst + w]
+                    .iter_mut()
+                    .zip(&self.prev[src..src + w])
+                {
+                    *d = s.wrapping_add(delta);
                 }
+                src += stride;
+                dst += stride;
             }
             return;
         }
@@ -348,10 +399,11 @@ impl PState<'_> {
     }
 
     fn fill_block(&mut self, x: usize, y: usize, w: usize, h: usize, color: u16) {
-        for row in 0..h {
-            for col in 0..w {
-                self.dst[(y + row) * self.width + (x + col)] = color;
-            }
+        let stride = self.width;
+        let mut off = y * stride + x;
+        for _ in 0..h {
+            self.dst[off..off + w].fill(color);
+            off += stride;
         }
     }
 }
@@ -368,7 +420,10 @@ pub fn decode_pframe(frame: &[u8], prev: &[u16], dst: &mut [u16], width: u32, he
     if w == 0 || h == 0 || !w.is_multiple_of(8) || !h.is_multiple_of(8) {
         return Err(Error::InvalidDimensions { width, height });
     }
-    if prev.len() < w * h || dst.len() < w * h {
+    let total_pixels = w
+        .checked_mul(h)
+        .ok_or(Error::InvalidDimensions { width, height })?;
+    if prev.len() < total_pixels || dst.len() < total_pixels {
         return Err(Error::UnexpectedEof);
     }
     if frame.len() < 4 {
@@ -389,8 +444,8 @@ pub fn decode_pframe(frame: &[u8], prev: &[u16], dst: &mut [u16], width: u32, he
         pixel_pos: 0,
         mvs,
         mv_pos: 0,
-        prev,
-        dst,
+        prev: &prev[..total_pixels],
+        dst: &mut dst[..total_pixels],
         width: w,
         height: h,
     };
@@ -410,26 +465,41 @@ pub fn decode_pframe(frame: &[u8], prev: &[u16], dst: &mut [u16], width: u32, he
 /// routine, which stores the average only on one side of each boundary.
 pub fn apply_deblock(fb: &mut [u16], width: u32, height: u32) -> Result<()> {
     let (w, h) = (width as usize, height as usize);
-    if w == 0 || h == 0 || fb.len() < w * h {
+    if w == 0 || h == 0 || !w.is_multiple_of(2) {
         return Err(Error::InvalidDimensions { width, height });
     }
+    let total_pixels = w
+        .checked_mul(h)
+        .ok_or(Error::InvalidDimensions { width, height })?;
+    if fb.len() < total_pixels {
+        return Err(Error::InvalidDimensions { width, height });
+    }
+    let fb = &mut fb[..total_pixels];
     // Vertical boundaries: halfword average stored to the right pixel.
-    for y in 0..h {
-        let mut x = 8usize;
-        while x < w {
-            let i = y * w + x;
-            fb[i] = bgr555_avg_second(fb[i - 1], fb[i]);
-            x += 8;
+    if w > 8 {
+        for row in fb.chunks_exact_mut(w) {
+            let (chunks, rem) = row[7..].as_chunks_mut::<8>();
+            for c in chunks {
+                c[1] = bgr555_avg_second(c[0], c[1]);
+            }
+            if rem.len() >= 2 {
+                rem[1] = bgr555_avg_second(rem[0], rem[1]);
+            }
         }
     }
     // Horizontal boundaries: packed word average stored to the row below.
     for y in (8..h).step_by(8) {
-        for x in (0..w).step_by(2) {
-            let above = (fb[(y - 1) * w + x] as u32) | ((fb[(y - 1) * w + x + 1] as u32) << 16);
-            let below = (fb[y * w + x] as u32) | ((fb[y * w + x + 1] as u32) << 16);
+        let (top, bot) = fb.split_at_mut(y * w);
+        let above_row = &top[(y - 1) * w..y * w];
+        let below_row = &mut bot[..w];
+        let (above_pairs, _) = above_row.as_chunks::<2>();
+        let (below_pairs, _) = below_row.as_chunks_mut::<2>();
+        for (&a_pair, b_pair) in above_pairs.iter().zip(below_pairs.iter_mut()) {
+            let above = (a_pair[0] as u32) | ((a_pair[1] as u32) << 16);
+            let below = (b_pair[0] as u32) | ((b_pair[1] as u32) << 16);
             let avg = bgr555_avg_packed_second(above, below);
-            fb[y * w + x] = avg as u16;
-            fb[y * w + x + 1] = (avg >> 16) as u16;
+            b_pair[0] = avg as u16;
+            b_pair[1] = (avg >> 16) as u16;
         }
     }
     Ok(())
@@ -462,27 +532,29 @@ pub fn decode_frame(
 /// Uses the exact `<< 3` channel expansion of the ARM-era tooling; the
 /// output length is `fb.len() * 4` bytes and `out` must be that large.
 pub fn bgr555_to_rgba8888(fb: &[u16], out: &mut [u8]) -> Result<()> {
-    if out.len() < fb.len() * 4 {
+    if out.len() / 4 < fb.len() {
         return Err(Error::UnexpectedEof);
     }
-    for (i, &c) in fb.iter().enumerate() {
-        out[i * 4] = ((c & 31) << 3) as u8;
-        out[i * 4 + 1] = (((c >> 5) & 31) << 3) as u8;
-        out[i * 4 + 2] = (((c >> 10) & 31) << 3) as u8;
-        out[i * 4 + 3] = 255;
+    let (pixels, _) = out.as_chunks_mut::<4>();
+    for (&c, dst) in fb.iter().zip(pixels.iter_mut()) {
+        dst[0] = ((c & 31) << 3) as u8;
+        dst[1] = (((c >> 5) & 31) << 3) as u8;
+        dst[2] = (((c >> 10) & 31) << 3) as u8;
+        dst[3] = 255;
     }
     Ok(())
 }
 
 /// Convert a BGR555 frame to RGB888 (3 bytes per pixel).
 pub fn bgr555_to_rgb888(fb: &[u16], out: &mut [u8]) -> Result<()> {
-    if out.len() < fb.len() * 3 {
+    if out.len() / 3 < fb.len() {
         return Err(Error::UnexpectedEof);
     }
-    for (i, &c) in fb.iter().enumerate() {
-        out[i * 3] = ((c & 31) << 3) as u8;
-        out[i * 3 + 1] = (((c >> 5) & 31) << 3) as u8;
-        out[i * 3 + 2] = (((c >> 10) & 31) << 3) as u8;
+    let (pixels, _) = out.as_chunks_mut::<3>();
+    for (&c, dst) in fb.iter().zip(pixels.iter_mut()) {
+        dst[0] = ((c & 31) << 3) as u8;
+        dst[1] = (((c >> 5) & 31) << 3) as u8;
+        dst[2] = (((c >> 10) & 31) << 3) as u8;
     }
     Ok(())
 }

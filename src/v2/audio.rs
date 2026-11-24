@@ -26,18 +26,65 @@ pub const fn fastaudio_packet_size(mode: u8) -> usize {
 }
 
 fn read_u16_le(data: &[u8], off: usize) -> Result<u16> {
-    let b = data.get(off..off + 2).ok_or(Error::UnexpectedEof)?;
+    let end = off.checked_add(2).ok_or(Error::UnexpectedEof)?;
+    let b = data.get(off..end).ok_or(Error::UnexpectedEof)?;
     Ok(u16::from_le_bytes([b[0], b[1]]))
 }
 
 fn read_i16_le(data: &[u8], off: usize) -> Result<i16> {
-    let b = data.get(off..off + 2).ok_or(Error::UnexpectedEof)?;
+    let end = off.checked_add(2).ok_or(Error::UnexpectedEof)?;
+    let b = data.get(off..end).ok_or(Error::UnexpectedEof)?;
     Ok(i16::from_le_bytes([b[0], b[1]]))
 }
 
 fn read_i32_le(data: &[u8], off: usize) -> Result<i32> {
-    let b = data.get(off..off + 4).ok_or(Error::UnexpectedEof)?;
+    let end = off.checked_add(4).ok_or(Error::UnexpectedEof)?;
+    let b = data.get(off..end).ok_or(Error::UnexpectedEof)?;
     Ok(i32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+/// One step of the 2nd-order error-diffusion noise shaper.
+#[inline(always)]
+fn ns_step(x: i32, ip: &mut i32, fp: &mut i32) -> i8 {
+    let q = (x.wrapping_add(0x80).wrapping_sub(*fp) >> 8).clamp(-128, 127);
+    let prev_ip = *ip;
+    let new_ip = q.wrapping_shl(8).wrapping_sub(x);
+    let new_fp = prev_ip.wrapping_add(new_ip.wrapping_shl(1));
+    *ip = new_ip;
+    *fp = new_fp.wrapping_sub(new_fp >> 4);
+    q as i8
+}
+
+/// 8-pole Q14 all-pole IIR synthesis over disjoint excitation/output slices.
+///
+/// `ex.len()` and `out.len()` must be equal multiples of 8 (32 or 128 in
+/// FastAudio), preserving the exact circular-buffer layout of `lpc_hist`
+/// while keeping all 8 history taps and 8 LPC coefficients in registers and
+/// minimizing the loop-carried dependency chain to a single multiply-add-shift.
+#[inline(always)]
+fn iir_filter_slice(lpc_hist: &mut [i32; 8], ex: &[i32], out: &mut [i32], lpc: &[i32; 8]) {
+    let [mut h0, mut h1, mut h2, mut h3, mut h4, mut h5, mut h6, mut h7] = *lpc_hist;
+    let [t0, t1, t2, t3, t4, t5, t6, t7] = *lpc;
+    for (&e, dst) in ex.iter().zip(out.iter_mut()) {
+        // Tree-reduce the 7 older taps + excitation in parallel so `t0 * h7`
+        // (the only loop-carried dependency on `y[i - 1]`) is added last.
+        let s12 = t1.wrapping_mul(h6).wrapping_add(t2.wrapping_mul(h5));
+        let s34 = t3.wrapping_mul(h4).wrapping_add(t4.wrapping_mul(h3));
+        let s56 = t5.wrapping_mul(h2).wrapping_add(t6.wrapping_mul(h1));
+        let s7e = t7.wrapping_mul(h0).wrapping_add(e.wrapping_shl(14));
+        let sum_old = s12.wrapping_add(s34).wrapping_add(s56.wrapping_add(s7e));
+        let y = sum_old.wrapping_add(t0.wrapping_mul(h7)) >> 14;
+        h0 = h1;
+        h1 = h2;
+        h2 = h3;
+        h3 = h4;
+        h4 = h5;
+        h5 = h6;
+        h6 = h7;
+        h7 = y;
+        *dst = y;
+    }
+    *lpc_hist = [h0, h1, h2, h3, h4, h5, h6, h7];
 }
 
 /// Parsed 3,124-byte (`0x0C34`) ActImagine FastAudio VQ codebook header.
@@ -209,34 +256,16 @@ impl FastAudioDecoder {
         lpc
     }
 
-    fn iir_filter(
-        &mut self,
-        ex_buf: usize,
-        ex_off: usize,
-        out_buf: usize,
-        out_off: usize,
-        count: usize,
-        lpc: &[i32; 8],
-    ) {
-        for i in 0..count {
-            let slot = i & 7;
-            let mut acc = self.buf[ex_buf][ex_off + i].wrapping_shl(14);
-            for (k, &tap) in lpc.iter().enumerate() {
-                let hist = self.lpc_hist[slot.wrapping_sub(1 + k) & 7];
-                acc = acc.wrapping_add(tap.wrapping_mul(hist));
-            }
-            let y = acc >> 14;
-            self.lpc_hist[slot] = y;
-            self.buf[out_buf][out_off + i] = y;
-        }
-    }
-
     /// Decode one compressed FastAudio packet from the start of `packet` into
     /// `out` (512 signed 8-bit DirectSound PCM samples).
     ///
     /// Returns the number of compressed input bytes consumed (`10`, `12`, `14`,
     /// or `20`).
-    pub fn decode_frame(&mut self, packet: &[u8], out: &mut [i8; FASTAUDIO_SAMPLES_PER_FRAME]) -> Result<usize> {
+    pub fn decode_frame(
+        &mut self,
+        packet: &[u8],
+        out: &mut [i8; FASTAUDIO_SAMPLES_PER_FRAME],
+    ) -> Result<usize> {
         let w0 = read_u16_le(packet, 0)?;
         let w1 = read_u16_le(packet, 2)?;
         let pitch = (w0 >> 9) as usize;
@@ -259,57 +288,66 @@ impl FastAudioDecoder {
         } else {
             let r3 = self.buf_idx;
             let r4 = self.buf_idx ^ 1;
+            let (b0, b1) = self.buf.split_at_mut(1);
+            let (dst_buf, src_buf) = if r3 == 0 {
+                (&mut b0[0], &b1[0])
+            } else {
+                (&mut b1[0], &b0[0])
+            };
             // Shift previous excitation tail into current history head.
-            for i in 0..128 {
-                self.buf[r3][i] = self.buf[r4][128 + i];
-            }
+            dst_buf[..128].copy_from_slice(&src_buf[128..256]);
             if pitch == 0x7E {
-                self.buf[r3][128..256].fill(0);
+                dst_buf[128..256].fill(0);
             } else {
                 let src_off = 127 - pitch;
+                let src_win = &src_buf[src_off..src_off + 128];
+                let dst_win = &mut dst_buf[128..256];
                 // 7-sample linear fade-in: k / 16 for k = 1..=7
-                self.buf[r3][128] = self.buf[r4][src_off] >> 4;
-                for k in 2..=7usize {
-                    let s = self.buf[r4][src_off + k - 1];
-                    self.buf[r3][128 + k - 1] = s.wrapping_mul(k as i32) >> 4;
-                }
+                dst_win[0] = src_win[0] >> 4;
+                dst_win[1] = src_win[1].wrapping_mul(2) >> 4;
+                dst_win[2] = src_win[2].wrapping_mul(3) >> 4;
+                dst_win[3] = src_win[3].wrapping_mul(4) >> 4;
+                dst_win[4] = src_win[4].wrapping_mul(5) >> 4;
+                dst_win[5] = src_win[5].wrapping_mul(6) >> 4;
+                dst_win[6] = src_win[6].wrapping_mul(7) >> 4;
                 // 114 middle samples: x >> 1
-                for i in 7..121usize {
-                    self.buf[r3][128 + i] = self.buf[r4][src_off + i] >> 1;
+                for (d, &s) in dst_win[7..121].iter_mut().zip(&src_win[7..121]) {
+                    *d = s >> 1;
                 }
                 // 7-sample linear fade-out: k / 16 for k = 7..=1
-                for idx in 0..6usize {
-                    let k = (7 - idx) as i32;
-                    let s = self.buf[r4][src_off + 121 + idx];
-                    self.buf[r3][128 + 121 + idx] = s.wrapping_mul(k) >> 4;
-                }
-                self.buf[r3][128 + 127] = self.buf[r4][src_off + 127] >> 4;
+                dst_win[121] = src_win[121].wrapping_mul(7) >> 4;
+                dst_win[122] = src_win[122].wrapping_mul(6) >> 4;
+                dst_win[123] = src_win[123].wrapping_mul(5) >> 4;
+                dst_win[124] = src_win[124].wrapping_mul(4) >> 4;
+                dst_win[125] = src_win[125].wrapping_mul(3) >> 4;
+                dst_win[126] = src_win[126].wrapping_mul(2) >> 4;
+                dst_win[127] = src_win[127] >> 4;
             }
             (r3, r4)
         };
 
         // Update excitation gain (Q13)
-        self.gain = (self.codebook.gain_mult[gain_idx] as i32).wrapping_mul(self.gain) >> 13;
+        let gain = (self.codebook.gain_mult[gain_idx] as i32).wrapping_mul(self.gain) >> 13;
+        self.gain = gain;
 
         // Add sparse pulse excitation
-        let mut pos = 4usize;
+        let ex_buf = &mut self.buf[r3_idx];
+        let (words, _) = packet[4..pkt_len].as_chunks::<2>();
         if mode == 0 {
             // 3-bit pulses, stride 3 samples (42 pulses across 8 words + 2 LSB-packed pulses)
-            let step = self.gain.wrapping_shl(1);
-            let base_d = self
-                .gain
+            let step = gain.wrapping_shl(1);
+            let base_d = gain
                 .wrapping_neg()
                 .wrapping_sub(step.wrapping_shl(1))
                 .wrapping_sub(step);
             let mut idx = 128 + phase;
             let mut extra = 0u32;
-            for _ in 0..8 {
-                let pw = read_u16_le(packet, pos)? as u32;
-                pos += 2;
+            for &wb in &words[..8] {
+                let pw = u16::from_le_bytes(wb) as u32;
                 for shift in [13u32, 10, 7, 4, 1] {
                     let code = ((pw >> shift) & 7) as i32;
                     let delta = step.wrapping_mul(code).wrapping_add(base_d);
-                    self.buf[r3_idx][idx] = self.buf[r3_idx][idx].wrapping_add(delta);
+                    ex_buf[idx] = ex_buf[idx].wrapping_add(delta);
                     idx += 3;
                 }
                 extra = ((extra << 1) | (pw & 1)) & 0xFF;
@@ -317,29 +355,26 @@ impl FastAudioDecoder {
             for shift in [5u32, 2] {
                 let code = ((extra >> shift) & 7) as i32;
                 let delta = step.wrapping_mul(code).wrapping_add(base_d);
-                self.buf[r3_idx][idx] = self.buf[r3_idx][idx].wrapping_add(delta);
+                ex_buf[idx] = ex_buf[idx].wrapping_add(delta);
                 idx += 3;
             }
         } else {
             // 2-bit pulses: mode 1 -> (5 words, stride 3), mode 2 -> (4 words, stride 4), mode 3 -> (3 words, stride 5)
-            let (nwords, stride) = match mode {
-                1 => (5usize, 3usize),
-                2 => (4usize, 4usize),
-                _ => (3usize, 5usize),
+            let stride = match mode {
+                1 => 3usize,
+                2 => 4usize,
+                _ => 5usize,
             };
-            let step = self.gain.wrapping_shl(1);
-            let base_d = self.gain.wrapping_neg().wrapping_sub(step);
+            let step = gain.wrapping_shl(1);
+            let base_d = gain.wrapping_neg().wrapping_sub(step);
             let mut idx = 128 + phase;
-            for _ in 0..nwords {
-                let pw = read_u16_le(packet, pos)? as u32;
-                pos += 2;
-                let mut shift = 14i32;
-                while shift >= 0 {
-                    let code = ((pw >> (shift as u32)) & 3) as i32;
+            for &wb in words {
+                let pw = u16::from_le_bytes(wb) as u32;
+                for shift in [14u32, 12, 10, 8, 6, 4, 2, 0] {
+                    let code = ((pw >> shift) & 3) as i32;
                     let delta = step.wrapping_mul(code).wrapping_add(base_d);
-                    self.buf[r3_idx][idx] = self.buf[r3_idx][idx].wrapping_add(delta);
+                    ex_buf[idx] = ex_buf[idx].wrapping_add(delta);
                     idx += stride;
-                    shift -= 2;
                 }
             }
         }
@@ -348,7 +383,8 @@ impl FastAudioDecoder {
         if pitch == 0x7F {
             let lpc = self.rc_to_lpc(self.codebook.init_rc, cb0, cb1, cb2);
             self.lpc_prev[1] = lpc;
-            self.iir_filter(r3_idx, 128, r4_idx, 0, 128, &lpc);
+            let (b0, b1) = self.buf.split_at_mut(1);
+            iir_filter_slice(&mut self.lpc_hist, &b1[0][128..256], &mut b0[0][..128], &lpc);
         } else {
             let lpc_cur = self.rc_to_lpc(self.rc, cb0, cb1, cb2);
             let (cur_slot, prev_slot) = if self.buf_idx == 1 { (1, 0) } else { (0, 1) };
@@ -363,10 +399,16 @@ impl FastAudioDecoder {
                 lpc_q1[i] = mid.wrapping_add(prev_lpc[i]) >> 1;
                 lpc_q3[i] = mid.wrapping_add(lpc_cur[i]) >> 1;
             }
-            self.iir_filter(r3_idx, 128, r4_idx, 0, 32, &lpc_q1);
-            self.iir_filter(r3_idx, 160, r4_idx, 32, 32, &lpc_mid);
-            self.iir_filter(r3_idx, 192, r4_idx, 64, 32, &lpc_q3);
-            self.iir_filter(r3_idx, 224, r4_idx, 96, 32, &lpc_cur);
+            let (b0, b1) = self.buf.split_at_mut(1);
+            let (ex_slice, out_slice) = if r3_idx == 0 {
+                (&b0[0][128..256], &mut b1[0][..128])
+            } else {
+                (&b1[0][128..256], &mut b0[0][..128])
+            };
+            iir_filter_slice(&mut self.lpc_hist, &ex_slice[0..32], &mut out_slice[0..32], &lpc_q1);
+            iir_filter_slice(&mut self.lpc_hist, &ex_slice[32..64], &mut out_slice[32..64], &lpc_mid);
+            iir_filter_slice(&mut self.lpc_hist, &ex_slice[64..96], &mut out_slice[64..96], &lpc_q3);
+            iir_filter_slice(&mut self.lpc_hist, &ex_slice[96..128], &mut out_slice[96..128], &lpc_cur);
         }
 
         self.buf_idx ^= 1;
@@ -375,22 +417,16 @@ impl FastAudioDecoder {
         let mut ip = self.ns_ip;
         let mut fp = self.ns_fp;
         let mut sl = self.prev_sample;
-        let mut o = 0usize;
-        for i in 0..128 {
-            let sb = self.buf[r4_idx][i];
+        let synth = &self.buf[r4_idx][..128];
+        let (out_chunks, _) = out.as_chunks_mut::<4>();
+        for (&sb, dst) in synth.iter().zip(out_chunks.iter_mut()) {
             let s0 = sl.wrapping_mul(3).wrapping_add(sb) >> 2;
             let s1 = sb.wrapping_add(sl) >> 1;
             let s2 = sb.wrapping_mul(3).wrapping_add(sl) >> 2;
-            let s3 = sb;
-            for x in [s0, s1, s2, s3] {
-                let q = (x.wrapping_add(0x80).wrapping_sub(fp) >> 8).clamp(-128, 127);
-                fp = ip;
-                ip = q.wrapping_shl(8).wrapping_sub(x);
-                fp = fp.wrapping_add(ip.wrapping_shl(1));
-                fp = fp.wrapping_sub(fp >> 4);
-                out[o] = q as i8;
-                o += 1;
-            }
+            dst[0] = ns_step(s0, &mut ip, &mut fp);
+            dst[1] = ns_step(s1, &mut ip, &mut fp);
+            dst[2] = ns_step(s2, &mut ip, &mut fp);
+            dst[3] = ns_step(sb, &mut ip, &mut fp);
             sl = sb;
         }
         self.ns_ip = ip;
@@ -407,16 +443,18 @@ impl FastAudioDecoder {
     pub fn decode_stream_into(&mut self, packets: &[u8], out: &mut [i8]) -> Result<(usize, usize)> {
         let mut in_pos = 0usize;
         let mut out_pos = 0usize;
-        let mut frame = [0i8; FASTAUDIO_SAMPLES_PER_FRAME];
-        while in_pos + 4 <= packets.len() && out_pos + FASTAUDIO_SAMPLES_PER_FRAME <= out.len() {
+        let (out_frames, _) = out.as_chunks_mut::<FASTAUDIO_SAMPLES_PER_FRAME>();
+        for frame_out in out_frames {
+            if in_pos + 4 > packets.len() {
+                break;
+            }
             let w1 = read_u16_le(packets, in_pos + 2)?;
             let mode = ((w1 >> 12) & 3) as u8;
             let pkt_len = fastaudio_packet_size(mode);
             if in_pos + pkt_len > packets.len() {
                 break;
             }
-            let used = self.decode_frame(&packets[in_pos..], &mut frame)?;
-            out[out_pos..out_pos + FASTAUDIO_SAMPLES_PER_FRAME].copy_from_slice(&frame);
+            let used = self.decode_frame(&packets[in_pos..], frame_out)?;
             in_pos += used;
             out_pos += FASTAUDIO_SAMPLES_PER_FRAME;
         }
@@ -430,7 +468,8 @@ impl FastAudioDecoder {
         packets: &[u8],
         max_frames: usize,
     ) -> Result<alloc::vec::Vec<i8>> {
-        let mut out = alloc::vec::Vec::new();
+        let est_frames = max_frames.min(packets.len() / 10);
+        let mut out = alloc::vec::Vec::with_capacity(est_frames * FASTAUDIO_SAMPLES_PER_FRAME);
         let mut in_pos = 0usize;
         let mut frames = 0usize;
         let mut frame = [0i8; FASTAUDIO_SAMPLES_PER_FRAME];

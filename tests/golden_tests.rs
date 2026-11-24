@@ -515,3 +515,48 @@ fn version_detect_v2_and_majesco_v1_and_v1_video() {
     );
     assert!(MobiclipVersion::GbaV1Video.is_actimagine_mobiclip());
 }
+
+#[test]
+fn malformed_inputs_return_errors_without_panicking() {
+    // AudioDecoderState::new clamps out-of-range step_idx safely.
+    let mut st = mobiclip::AudioDecoderState::new(0, 255);
+    assert_eq!(st.step_idx, 88);
+    let _ = st.decode_sample(3);
+
+    // Stereo PCM16 with truncated payload must return Err, not panic.
+    let stereo_pcm = mobiclip::AudioDecoder::new(2, 0);
+    let mut bad_frame = Vec::new();
+    bad_frame.extend_from_slice(&1024u32.to_le_bytes()); // claims 1024 bytes
+    bad_frame.extend_from_slice(&[0u8; 8]); // only 8 bytes present
+    let mut out = [0i8; 512];
+    assert!(stereo_pcm.decode_frame(&bad_frame, &mut out).is_err());
+
+    // Stereo ADPCM with output buffer too small must return Err, not panic.
+    let stereo_adpcm = mobiclip::AudioDecoder::new(2, 2);
+    let mut adpcm_frame = Vec::new();
+    adpcm_frame.extend_from_slice(&64u32.to_le_bytes()); // 32 bytes/ch -> 1 word/ch -> 32 stereo samples
+    adpcm_frame.extend_from_slice(&[0u8; 16]); // 8 bytes per channel (4B hdr + 4B word)
+    let mut tiny_out = [0i8; 4];
+    assert!(stereo_adpcm.decode_frame(&adpcm_frame, &mut tiny_out).is_err());
+
+    // Odd-width apply_deblock must return InvalidDimensions, not panic.
+    let mut odd_fb = vec![0u16; 9 * 9];
+    assert!(apply_deblock(&mut odd_fb, 9, 9).is_err());
+
+    // VxgbHeader::validate must reject bad magic.
+    let bad_vxgb = mobiclip::VxgbHeader {
+        magic: *b"NOPE",
+        num_frames: 10,
+        width: 240,
+        height: 160,
+        audio_sample_rate: 12483,
+        quant_param: 0,
+        buffer_size: 0x4000,
+        audio_offset: 0x0800,
+        chapter_offset: 0x1800,
+        sync_count: 0,
+        seek_offset: 0,
+        seek_count: 0,
+    };
+    assert!(bad_vxgb.validate().is_err());
+}

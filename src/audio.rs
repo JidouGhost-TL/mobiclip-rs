@@ -56,10 +56,13 @@ pub struct AudioDecoderState {
 }
 
 impl AudioDecoderState {
-    /// Create a state from an explicit predictor and step index.
+    /// Create a state from an explicit predictor and step index (clamped to `0..=88`).
     #[must_use]
     pub const fn new(pred: i32, step_idx: u8) -> Self {
-        Self { pred, step_idx }
+        Self {
+            pred,
+            step_idx: if step_idx > 88 { 88 } else { step_idx },
+        }
     }
 
     /// Parse the 4-byte channel state header at the start of a payload.
@@ -82,50 +85,79 @@ impl AudioDecoderState {
     #[inline]
     pub fn decode_sample(&mut self, code: u32) -> i8 {
         let code = (code & 3) as usize;
-        // The step index is always in range by construction.
-        let delta = DELTA_TABLE[self.step_idx as usize][code] as i32;
+        let idx = (self.step_idx as usize).min(88);
+        let delta = DELTA_TABLE[idx][code] as i32;
         self.pred = self.pred.wrapping_add(delta);
         let out = (self.pred >> 8) as i8;
-        if code & 1 != 0 {
-            self.step_idx = (self.step_idx + 1).min(88);
+        self.step_idx = if code & 1 != 0 {
+            (idx + 1).min(88) as u8
         } else {
-            self.step_idx = self.step_idx.saturating_sub(1);
-        }
+            idx.saturating_sub(1) as u8
+        };
         out
     }
 
     /// Decode one 32-bit word into exactly 16 samples (LSB-first codes).
     #[inline]
     pub fn decode_word(&mut self, word: u32, out: &mut [i8; 16]) {
+        let mut pred = self.pred;
+        let mut step_idx = (self.step_idx as usize).min(88);
         let mut w = word;
         for sample in out.iter_mut() {
-            *sample = self.decode_sample(w);
+            let code = (w & 3) as usize;
             w >>= 2;
+            let delta = DELTA_TABLE[step_idx][code] as i32;
+            pred = pred.wrapping_add(delta);
+            *sample = (pred >> 8) as i8;
+            step_idx = if code & 1 != 0 {
+                (step_idx + 1).min(88)
+            } else {
+                step_idx.saturating_sub(1)
+            };
         }
+        self.pred = pred;
+        self.step_idx = step_idx as u8;
     }
 
     /// Decode `num_pcm16_bytes / 32` words from `payload[4..]` into `out`.
     ///
     /// `out` must hold `num_pcm16_bytes / 2` samples. Returns the number
     /// of samples written.
-    pub fn decode_payload(&mut self, payload: &[u8], num_pcm16_bytes: u32, out: &mut [i8]) -> Result<usize> {
+    pub fn decode_payload(
+        &mut self,
+        payload: &[u8],
+        num_pcm16_bytes: u32,
+        out: &mut [i8],
+    ) -> Result<usize> {
         let words = (num_pcm16_bytes / 32) as usize;
         let needed = words * 16;
-        if out.len() < needed || payload.len() < 4 + words * 4 {
+        let Some(payload_end) = words.checked_mul(4).and_then(|n| n.checked_add(4)) else {
+            return Err(Error::UnexpectedEof);
+        };
+        if out.len() < needed || payload.len() < payload_end {
             return Err(Error::UnexpectedEof);
         }
-        let mut chunk = [0i8; 16];
-        for w in 0..words {
-            let base = 4 + w * 4;
-            let word = u32::from_le_bytes([
-                payload[base],
-                payload[base + 1],
-                payload[base + 2],
-                payload[base + 3],
-            ]);
-            self.decode_word(word, &mut chunk);
-            out[w * 16..w * 16 + 16].copy_from_slice(&chunk);
+        let mut pred = self.pred;
+        let mut step_idx = (self.step_idx as usize).min(88);
+        let (out_chunks, _) = out[..needed].as_chunks_mut::<16>();
+        let (word_chunks, _) = payload[4..payload_end].as_chunks::<4>();
+        for (wb, dst) in word_chunks.iter().zip(out_chunks.iter_mut()) {
+            let mut w = u32::from_le_bytes(*wb);
+            for sample in dst.iter_mut() {
+                let code = (w & 3) as usize;
+                w >>= 2;
+                let delta = DELTA_TABLE[step_idx][code] as i32;
+                pred = pred.wrapping_add(delta);
+                *sample = (pred >> 8) as i8;
+                step_idx = if code & 1 != 0 {
+                    (step_idx + 1).min(88)
+                } else {
+                    step_idx.saturating_sub(1)
+                };
+            }
         }
+        self.pred = pred;
+        self.step_idx = step_idx as u8;
         Ok(needed)
     }
 }
@@ -142,18 +174,21 @@ pub fn decode_adpcm2_channel(payload: &[u8], num_pcm16_bytes: u32, out: &mut [i8
 /// (`(sample >> 8) as i8` per little-endian `i16`).
 pub fn decode_pcm16_to_i8(payload: &[u8], num_pcm16_bytes: u32, out: &mut [i8]) -> Result<usize> {
     let count = (num_pcm16_bytes / 2) as usize;
-    if out.len() < count || payload.len() < count * 2 {
+    let Some(byte_len) = count.checked_mul(2) else {
+        return Err(Error::UnexpectedEof);
+    };
+    if out.len() < count || payload.len() < byte_len {
         return Err(Error::UnexpectedEof);
     }
-    for i in 0..count {
-        let s = i16::from_le_bytes([payload[i * 2], payload[i * 2 + 1]]);
-        out[i] = (s >> 8) as i8;
+    let (pairs, _) = payload[..byte_len].as_chunks::<2>();
+    for (dst, &pair) in out[..count].iter_mut().zip(pairs.iter()) {
+        *dst = (i16::from_le_bytes(pair) >> 8) as i8;
     }
     Ok(count)
 }
 
 /// Frame-level audio decoder holding per-channel streaming state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AudioDecoder {
     /// Channel count from the stream header (1 or 2).
     pub channels: u32,
@@ -193,22 +228,20 @@ impl AudioDecoder {
                 let half_bytes = num_pcm16_bytes >> 1;
                 let half_payload = payload.len() / 2;
                 let per_channel = (half_bytes / 2) as usize;
-                if out.len() < per_channel * 2 {
+                let Some(chan_bytes) = per_channel.checked_mul(2) else {
+                    return Err(Error::UnexpectedEof);
+                };
+                if out.len() < chan_bytes || half_payload < chan_bytes {
                     return Err(Error::UnexpectedEof);
                 }
-                for i in 0..per_channel {
-                    let l = i16::from_le_bytes([
-                        payload[i * 2],
-                        payload[i * 2 + 1],
-                    ]);
-                    let r = i16::from_le_bytes([
-                        payload[half_payload + i * 2],
-                        payload[half_payload + i * 2 + 1],
-                    ]);
-                    out[i * 2] = (l >> 8) as i8;
-                    out[i * 2 + 1] = (r >> 8) as i8;
+                let (l_pairs, _) = payload[..chan_bytes].as_chunks::<2>();
+                let (r_pairs, _) = payload[half_payload..half_payload + chan_bytes].as_chunks::<2>();
+                let (out_pairs, _) = out[..chan_bytes].as_chunks_mut::<2>();
+                for ((dst, &lp), &rp) in out_pairs.iter_mut().zip(l_pairs).zip(r_pairs) {
+                    dst[0] = (i16::from_le_bytes(lp) >> 8) as i8;
+                    dst[1] = (i16::from_le_bytes(rp) >> 8) as i8;
                 }
-                Ok(per_channel * 2)
+                Ok(chan_bytes)
             }
             (_, 1) => Ok(0),
             _ => Err(Error::InvalidCodec(self.codec_id)),
@@ -216,35 +249,39 @@ impl AudioDecoder {
     }
 }
 
-fn decode_stereo_adpcm(payload: &[u8], half_payload: usize, half_bytes: u32, out: &mut [i8]) -> Result<usize> {
-    let per_channel = (half_bytes / 2) as usize;
-    if payload.len() < half_payload * 2 {
+fn decode_stereo_adpcm(
+    payload: &[u8],
+    half_payload: usize,
+    half_bytes: u32,
+    out: &mut [i8],
+) -> Result<usize> {
+    let lwords = (half_bytes / 32) as usize;
+    let Some(chan_end) = lwords.checked_mul(4).and_then(|n| n.checked_add(4)) else {
+        return Err(Error::UnexpectedEof);
+    };
+    let Some(total_samples) = lwords.checked_mul(32) else {
+        return Err(Error::UnexpectedEof);
+    };
+    if half_payload < chan_end || payload.len() < half_payload * 2 || out.len() < total_samples {
         return Err(Error::UnexpectedEof);
     }
     let mut left = AudioDecoderState::from_header(&payload[..half_payload])?;
     let mut right = AudioDecoderState::from_header(&payload[half_payload..])?;
-    let lwords = (half_bytes / 32) as usize;
     let mut lchunk = [0i8; 16];
     let mut rchunk = [0i8; 16];
-    let mut written = 0usize;
-    for w in 0..lwords {
-        let lb = 4 + w * 4;
-        let rb = half_payload + 4 + w * 4;
-        if rb + 4 > payload.len() {
-            return Err(Error::UnexpectedEof);
-        }
-        let lword = u32::from_le_bytes([payload[lb], payload[lb + 1], payload[lb + 2], payload[lb + 3]]);
-        let rword = u32::from_le_bytes([payload[rb], payload[rb + 1], payload[rb + 2], payload[rb + 3]]);
-        left.decode_word(lword, &mut lchunk);
-        right.decode_word(rword, &mut rchunk);
-        for i in 0..16 {
-            out[written] = lchunk[i];
-            out[written + 1] = rchunk[i];
-            written += 2;
+    let (l_words, _) = payload[4..chan_end].as_chunks::<4>();
+    let (r_words, _) = payload[half_payload + 4..half_payload + chan_end].as_chunks::<4>();
+    let (out_blocks, _) = out[..total_samples].as_chunks_mut::<32>();
+    for ((dst, &lw), &rw) in out_blocks.iter_mut().zip(l_words).zip(r_words) {
+        left.decode_word(u32::from_le_bytes(lw), &mut lchunk);
+        right.decode_word(u32::from_le_bytes(rw), &mut rchunk);
+        let (dst_pairs, _) = dst.as_chunks_mut::<2>();
+        for ((pair, &l), &r) in dst_pairs.iter_mut().zip(&lchunk).zip(&rchunk) {
+            pair[0] = l;
+            pair[1] = r;
         }
     }
-    let _ = per_channel;
-    Ok(written)
+    Ok(total_samples)
 }
 
 /// Decode one ADPCM channel into an owned vector.

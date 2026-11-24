@@ -35,12 +35,14 @@ pub const VXGB_HEADER_SIZE: usize = 48;
 pub const VXGB_VIDEO_DATA_OFFSET: usize = 0x0800;
 
 fn read_u16_le(data: &[u8], off: usize) -> Result<u16> {
-    let b = data.get(off..off + 2).ok_or(Error::UnexpectedEof)?;
+    let end = off.checked_add(2).ok_or(Error::UnexpectedEof)?;
+    let b = data.get(off..end).ok_or(Error::UnexpectedEof)?;
     Ok(u16::from_le_bytes([b[0], b[1]]))
 }
 
 fn read_u32_le(data: &[u8], off: usize) -> Result<u32> {
-    let b = data.get(off..off + 4).ok_or(Error::UnexpectedEof)?;
+    let end = off.checked_add(4).ok_or(Error::UnexpectedEof)?;
+    let b = data.get(off..end).ok_or(Error::UnexpectedEof)?;
     Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
 }
 
@@ -109,7 +111,9 @@ impl<'a> GbaMatrixMapper<'a> {
     pub fn map_sectors(&mut self, paddr: u32, vaddr: u32, sector_count: u32) -> Result<()> {
         let phys_off = Self::bus_addr_to_offset(paddr & !0x1FF)
             .ok_or(Error::CorruptedData("matrix paddr out of 64 MiB ROM range"))?;
-        let win_off = (vaddr as usize).wrapping_sub(0x0800_1000);
+        let win_off = (vaddr as usize)
+            .checked_sub(0x0800_1000)
+            .ok_or(Error::CorruptedData("matrix vaddr out of 4 KiB window"))?;
         let byte_len = (sector_count as usize)
             .checked_mul(MATRIX_SECTOR_SIZE)
             .ok_or(Error::CorruptedData("matrix sector_count overflow"))?;
@@ -190,6 +194,9 @@ impl VxgbHeader {
 
     /// Validate structural invariants of a `VXGB` / `VX++` stream header.
     pub fn validate(&self) -> Result<()> {
+        if self.magic != MAGIC_VXGB && self.magic != MAGIC_VXPP {
+            return Err(Error::InvalidHeader("vxgb magic"));
+        }
         if !(64..=288).contains(&self.width) || !self.width.is_multiple_of(8) {
             return Err(Error::InvalidHeader("vxgb width"));
         }
@@ -231,7 +238,10 @@ impl<'a> VxgbStreamView<'a> {
         let header = VxgbHeader::parse(rest)?;
         let aud_off = header.audio_offset as usize;
         let ch_off = header.chapter_offset as usize;
-        if rest.len() < ch_off || aud_off + FASTAUDIO_CODEBOOK_SIZE > ch_off {
+        let aud_cb_end = aud_off
+            .checked_add(FASTAUDIO_CODEBOOK_SIZE)
+            .ok_or(Error::UnexpectedEof)?;
+        if rest.len() < ch_off || aud_cb_end > ch_off {
             return Err(Error::UnexpectedEof);
         }
         Ok(Self {
@@ -280,14 +290,17 @@ impl<'a> VxgbStreamView<'a> {
         if index >= count {
             return Err(Error::InvalidFrameIndex(index));
         }
-        let off = self.header.chapter_offset as usize + 4 + (index as usize) * 4;
+        let off = (self.header.chapter_offset as usize)
+            .checked_add(4)
+            .and_then(|v| v.checked_add((index as usize).checked_mul(4)?))
+            .ok_or(Error::UnexpectedEof)?;
         read_u32_le(self.stream, off)
     }
 }
 
 /// Summary of one `VXGB` / `VX++` stream found by [`scan_vxgb_streams`].
 #[cfg(feature = "alloc")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct VxgbStreamInfo {
     /// Byte offset of the stream within the scanned ROM.
     pub offset: usize,
@@ -318,7 +331,7 @@ pub fn scan_vxgb_streams(rom: &[u8]) -> alloc::vec::Vec<VxgbStreamInfo> {
 }
 
 /// One file entry inside a late Majesco `SFCD` archive (`*.mmstr`, `main.bin`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SfcdEntry<'a> {
     /// NUL-terminated ASCII filename (for example `"movie_1.mmstr"`).
     pub name: &'a str,
@@ -345,7 +358,8 @@ pub struct SfcdArchive<'a> {
 impl<'a> SfcdArchive<'a> {
     /// Parse an `SFCD` archive at `offset` within `rom`.
     pub fn parse_at(rom: &'a [u8], offset: usize) -> Result<Self> {
-        let hdr = rom.get(offset..offset + 12).ok_or(Error::UnexpectedEof)?;
+        let hdr_end = offset.checked_add(12).ok_or(Error::UnexpectedEof)?;
+        let hdr = rom.get(offset..hdr_end).ok_or(Error::UnexpectedEof)?;
         if hdr[0..4] != MAGIC_SFCD {
             return Err(Error::InvalidHeader("sfcd magic"));
         }
@@ -398,6 +412,7 @@ impl<'a> SfcdArchive<'a> {
     }
 
     /// Iterate over every file entry in the archive.
+    #[must_use]
     pub fn entries(&self) -> SfcdEntryIter<'a> {
         SfcdEntryIter {
             rom: self.rom,
@@ -425,6 +440,12 @@ impl<'a> Iterator for SfcdEntryIter<'a> {
             return None;
         }
         self.remaining -= 1;
+        let Some(name_start) = self.pos.checked_add(8) else {
+            return Some(Err(Error::CorruptedData("sfcd directory overflow")));
+        };
+        if name_start > self.data_base {
+            return Some(Err(Error::CorruptedData("sfcd directory truncated")));
+        }
         let size = match read_u32_le(self.rom, self.pos) {
             Ok(v) => v as usize,
             Err(e) => return Some(Err(e)),
@@ -433,7 +454,6 @@ impl<'a> Iterator for SfcdEntryIter<'a> {
             Ok(v) => v as usize,
             Err(e) => return Some(Err(e)),
         };
-        let name_start = self.pos + 8;
         let Some(nul_rel) = self
             .rom
             .get(name_start..self.data_base)
@@ -464,4 +484,10 @@ impl<'a> Iterator for SfcdEntryIter<'a> {
             data,
         }))
     }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.remaining, Some(self.remaining))
+    }
 }
+
+impl ExactSizeIterator for SfcdEntryIter<'_> {}

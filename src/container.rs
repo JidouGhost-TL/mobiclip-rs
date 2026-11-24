@@ -7,12 +7,14 @@ use crate::error::{Error, Result};
 pub const HEADER_SIZE: usize = 32;
 
 fn read_u16(data: &[u8], off: usize) -> Result<u16> {
-    let b = data.get(off..off + 2).ok_or(Error::UnexpectedEof)?;
+    let end = off.checked_add(2).ok_or(Error::UnexpectedEof)?;
+    let b = data.get(off..end).ok_or(Error::UnexpectedEof)?;
     Ok(u16::from_le_bytes([b[0], b[1]]))
 }
 
 fn read_u32(data: &[u8], off: usize) -> Result<u32> {
-    let b = data.get(off..off + 4).ok_or(Error::UnexpectedEof)?;
+    let end = off.checked_add(4).ok_or(Error::UnexpectedEof)?;
+    let b = data.get(off..end).ok_or(Error::UnexpectedEof)?;
     Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
 }
 
@@ -137,62 +139,65 @@ impl<'a> MobiclipStreamView<'a> {
         let mut pos = HEADER_SIZE;
 
         let v_type_size = read_u32(rest, pos)? as usize;
-        pos += 4;
+        pos = pos.checked_add(4).ok_or(Error::UnexpectedEof)?;
         if v_type_size < nvf {
             return Err(Error::CorruptedData("video type table"));
         }
-        let v_types = rest
-            .get(pos..pos + v_type_size)
-            .ok_or(Error::UnexpectedEof)?;
-        if v_types[..nvf].iter().any(|&t| t > 2) {
-            return Err(Error::InvalidFrameType(
-                v_types[..nvf].iter().copied().find(|&t| t > 2).unwrap_or(0),
-            ));
+        let v_type_end = pos.checked_add(v_type_size).ok_or(Error::UnexpectedEof)?;
+        let v_types = rest.get(pos..v_type_end).ok_or(Error::UnexpectedEof)?;
+        if let Some(&bad) = v_types[..nvf].iter().find(|&&t| t > 2) {
+            return Err(Error::InvalidFrameType(bad));
         }
         let video_frame_types = &v_types[..nvf];
-        pos += v_type_size;
+        pos = v_type_end;
 
         let v_size_table = read_u32(rest, pos)? as usize;
-        let v_data_size = read_u32(rest, pos + 4)? as usize;
-        pos += 8;
+        let v_data_size = read_u32(rest, pos.checked_add(4).ok_or(Error::UnexpectedEof)?)? as usize;
+        pos = pos.checked_add(8).ok_or(Error::UnexpectedEof)?;
         if v_size_table < 2 + 2 * nvf {
             return Err(Error::CorruptedData("video size table"));
         }
         let video_max_frame_size = read_u16(rest, pos)?;
+        let v_sizes_start = pos.checked_add(2).ok_or(Error::UnexpectedEof)?;
+        let v_sizes_end = pos.checked_add(v_size_table).ok_or(Error::UnexpectedEof)?;
         let video_sizes = rest
-            .get(pos + 2..pos + v_size_table)
+            .get(v_sizes_start..v_sizes_end)
             .ok_or(Error::UnexpectedEof)?;
-        pos += v_size_table;
-        let video_data = rest
-            .get(pos..pos + v_data_size)
-            .ok_or(Error::UnexpectedEof)?;
+        pos = v_sizes_end;
+        let v_data_end = pos.checked_add(v_data_size).ok_or(Error::UnexpectedEof)?;
+        let video_data = rest.get(pos..v_data_end).ok_or(Error::UnexpectedEof)?;
         if Self::sum_sizes(video_sizes, nvf)? != v_data_size {
             return Err(Error::CorruptedData("video data size"));
         }
-        pos += v_data_size;
+        pos = v_data_end;
 
         let (audio_max_frame_size, audio_sizes, audio_data): (u16, &[u8], &[u8]) =
             if header.has_audio() {
                 let a_type_size = read_u32(rest, pos)? as usize;
-                pos += 4 + a_type_size;
+                pos = pos
+                    .checked_add(4)
+                    .and_then(|v| v.checked_add(a_type_size))
+                    .ok_or(Error::UnexpectedEof)?;
                 let a_size_table = read_u32(rest, pos)? as usize;
-                let a_data_size = read_u32(rest, pos + 4)? as usize;
-                pos += 8;
+                let a_data_size =
+                    read_u32(rest, pos.checked_add(4).ok_or(Error::UnexpectedEof)?)? as usize;
+                pos = pos.checked_add(8).ok_or(Error::UnexpectedEof)?;
                 if a_size_table < 2 + 2 * naf {
                     return Err(Error::CorruptedData("audio size table"));
                 }
                 let max = read_u16(rest, pos)?;
+                let a_sizes_start = pos.checked_add(2).ok_or(Error::UnexpectedEof)?;
+                let a_sizes_end = pos.checked_add(a_size_table).ok_or(Error::UnexpectedEof)?;
                 let sizes = rest
-                    .get(pos + 2..pos + a_size_table)
+                    .get(a_sizes_start..a_sizes_end)
                     .ok_or(Error::UnexpectedEof)?;
-                pos += a_size_table;
-                let payload = rest
-                    .get(pos..pos + a_data_size)
-                    .ok_or(Error::UnexpectedEof)?;
+                pos = a_sizes_end;
+                let a_data_end = pos.checked_add(a_data_size).ok_or(Error::UnexpectedEof)?;
+                let payload = rest.get(pos..a_data_end).ok_or(Error::UnexpectedEof)?;
                 if Self::sum_sizes(sizes, naf)? != a_data_size {
                     return Err(Error::CorruptedData("audio data size"));
                 }
-                pos += a_data_size;
+                pos = a_data_end;
                 (max, sizes, payload)
             } else {
                 (0, &[][..], &[][..])
@@ -215,7 +220,8 @@ impl<'a> MobiclipStreamView<'a> {
     fn sum_sizes(sizes: &[u8], count: usize) -> Result<usize> {
         let mut total = 0usize;
         for i in 0..count {
-            total += read_u16(sizes, i * 2)? as usize;
+            let sz = read_u16(sizes, i * 2)? as usize;
+            total = total.checked_add(sz).ok_or(Error::UnexpectedEof)?;
         }
         Ok(total)
     }
@@ -230,10 +236,12 @@ impl<'a> MobiclipStreamView<'a> {
         }
         let mut off = 0usize;
         for i in 0..index as usize {
-            off += Self::frame_size(sizes, i)? as usize;
+            let sz = Self::frame_size(sizes, i)? as usize;
+            off = off.checked_add(sz).ok_or(Error::UnexpectedEof)?;
         }
         let size = Self::frame_size(sizes, index as usize)? as usize;
-        data.get(off..off + size).ok_or(Error::UnexpectedEof)
+        let end = off.checked_add(size).ok_or(Error::UnexpectedEof)?;
+        data.get(off..end).ok_or(Error::UnexpectedEof)
     }
 
     /// Compressed bytes of video frame `index`.
@@ -265,6 +273,7 @@ impl<'a> MobiclipStreamView<'a> {
     }
 
     /// Iterator over all compressed video frames in order.
+    #[must_use]
     pub fn video_frames(&self) -> FrameIter<'a> {
         FrameIter {
             sizes: self.video_sizes,
@@ -276,6 +285,7 @@ impl<'a> MobiclipStreamView<'a> {
     }
 
     /// Iterator over all compressed audio frames in order.
+    #[must_use]
     pub fn audio_frames(&self) -> FrameIter<'a> {
         FrameIter {
             sizes: self.audio_sizes,
@@ -305,8 +315,9 @@ impl<'a> Iterator for FrameIter<'a> {
             return None;
         }
         let size = read_u16(self.sizes, self.index * 2).ok()? as usize;
-        let frame = self.data.get(self.offset..self.offset + size)?;
-        self.offset += size;
+        let end = self.offset.checked_add(size)?;
+        let frame = self.data.get(self.offset..end)?;
+        self.offset = end;
         self.index += 1;
         Some(frame)
     }
@@ -321,7 +332,7 @@ impl ExactSizeIterator for FrameIter<'_> {}
 
 /// Summary of one stream found by [`scan_mobiclip_streams`].
 #[cfg(feature = "alloc")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct StreamInfo {
     /// Byte offset of the stream within the scanned buffer.
     pub offset: usize,

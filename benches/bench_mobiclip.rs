@@ -1,7 +1,10 @@
 use std::hint::black_box;
 use std::time::Instant;
 
-use mobiclip::{apply_deblock, decode_adpcm2_channel, decode_frame, decode_iframe};
+use mobiclip::{
+    apply_deblock, decode_adpcm2_channel, decode_frame, decode_iframe, FastAudioCodebook,
+    FastAudioDecoder, FASTAUDIO_SAMPLES_PER_FRAME,
+};
 
 fn main() {
     println!("=== mobiclip Benchmarks ===");
@@ -120,5 +123,43 @@ fn main() {
         elapsed.as_nanos() as f64 / iters as f64,
         iters as f64 / secs,
         ((iters * 240 * 160) as f64 / secs) / 1_000_000.0
+    );
+
+    // Mobiclip GBA v2 FastAudio: decode 128 frames (65536 samples) mixing keyframe + pitched/unvoiced P-frames.
+    let cb = FastAudioCodebook::parse(include_bytes!("../tests/golden/fastaudio_synth_cb.bin"))
+        .unwrap();
+    let seq_pitched = include_bytes!("../tests/golden/fastaudio_seq_pitched_in.bin");
+    let seq_unvoiced = include_bytes!("../tests/golden/fastaudio_seq_unvoiced_in.bin");
+    let mut fastaudio_stream = Vec::new();
+    // Repeat pitched + unvoiced sequences to get 128 frames (= 65536 samples).
+    for _ in 0..16 {
+        fastaudio_stream.extend_from_slice(seq_pitched);
+        fastaudio_stream.extend_from_slice(seq_unvoiced);
+    }
+    let mut fastaudio_dec = FastAudioDecoder::new(cb);
+    let mut fa_out = vec![0i8; 256 * FASTAUDIO_SAMPLES_PER_FRAME];
+    // Warm up and verify exact sample count.
+    let (fa_bytes, fa_samples) = fastaudio_dec
+        .decode_stream_into(&fastaudio_stream, &mut fa_out)
+        .unwrap();
+    assert_eq!(fa_bytes, fastaudio_stream.len());
+    assert!(fa_samples > 0);
+    fa_out.truncate(fa_samples);
+    let fa_iters = 500;
+    let start = Instant::now();
+    for _ in 0..fa_iters {
+        let _ = fastaudio_dec
+            .decode_stream_into(black_box(&fastaudio_stream), black_box(&mut fa_out))
+            .unwrap();
+    }
+    let elapsed = start.elapsed();
+    let secs = elapsed.as_secs_f64();
+    let frames_per_iter = fa_samples / FASTAUDIO_SAMPLES_PER_FRAME;
+    println!(
+        "v2 FastAudio ({} frames / {} samples): {:.2} ns/frame ({:.2} MSamples/sec)",
+        frames_per_iter,
+        fa_samples,
+        elapsed.as_nanos() as f64 / (fa_iters * frames_per_iter) as f64,
+        ((fa_iters * fa_samples) as f64 / secs) / 1_000_000.0
     );
 }
