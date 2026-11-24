@@ -1,9 +1,11 @@
-//! ActImagine Mobiclip GBA v2 (`VXGB` / `VX++`) & GBA Video container support.
+//! ActImagine Mobiclip GBA v2 (`VXGB` / `VX++`), DS `VX`/`MODS` Standard Audio,
+//! & GBA Video container support.
 //!
 //! This module provides:
-//! - [`audio`]: Byte-exact **ActImagine FastAudio** decoder (8-pole LPC + 3-stage
-//!   reflection-coefficient VQ + sparse pulse excitation + 4× linear upsampler
-//!   with 2nd-order noise shaping to signed 8-bit DirectSound PCM).
+//! - [`audio`]: Byte-exact **ActImagine Standard Audio** (`__SxCodec`) decoder
+//!   (8-pole LPC + 3-stage reflection-coefficient VQ + sparse pulse excitation,
+//!   producing either 128 native 16-bit PCM samples for Nintendo DS `VX`/`MODS`
+//!   codec 1 or 512 4×-upsampled noise-shaped 8-bit DirectSound samples for GBA).
 //! - [`container`]: Hardware-accurate 64 MiB **GBA Matrix** bank-switching mapper
 //!   (`0x08800180` / `0x08000180`), zero-copy [`VxgbStreamView`] (`VXGB` / `VX++`)
 //!   stream parser, and [`SfcdArchive`] (`SFCD` / `.mmstr`) directory parser.
@@ -11,6 +13,12 @@
 pub mod audio;
 pub mod container;
 
+pub use audio::{
+    standard_audio_packet_size, StandardAudioCodebook, StandardAudioDecoder,
+    STANDARD_AUDIO_CODEBOOK_SIZE, STANDARD_AUDIO_GBA_SAMPLES_PER_FRAME,
+    STANDARD_AUDIO_INTERNAL_SAMPLES, STANDARD_AUDIO_MODE_PACKET_SIZES,
+};
+#[allow(deprecated)]
 pub use audio::{
     fastaudio_packet_size, FastAudioCodebook, FastAudioDecoder, FASTAUDIO_CODEBOOK_SIZE,
     FASTAUDIO_SAMPLES_PER_FRAME,

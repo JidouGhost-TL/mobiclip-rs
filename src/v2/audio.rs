@@ -1,28 +1,72 @@
-//! Byte-exact ActImagine FastAudio (Mobiclip GBA v2) audio decoder.
+//! Byte-exact ActImagine Standard Audio (`__SxCodec`, Mobiclip GBA v2 `VXGB`/`VX++`
+//! & Nintendo DS `VX`/`MODS` codec 1) audio decoder.
 //!
-//! ActImagine FastAudio is a fixed-point 8-pole all-pole LPC/CELP audio codec
-//! used by the 64 MiB DreamWorks *Game Boy Advance Video* cartridges (`VXGB`
-//! and `VX++` streams). Each compressed packet is 10, 12, 14, or 20 bytes and
-//! decodes to 128 internal fixed-point samples, which are 4× linearly
-//! upsampled and quantized through a 2nd-order error-diffusion noise shaper
-//! into **512 signed 8-bit DirectSound PCM samples**.
+//! ActImagine's Standard Audio codec is a fixed-point 8-pole all-pole LPC/CELP
+//! audio codec used by the 64 MiB DreamWorks *Game Boy Advance Video* cartridges
+//! (`VXGB` and `VX++` streams) and Nintendo DS Mobiclip (`VXDS` / `MODS` codec 1).
+//! Each compressed packet is 10, 12, 14, or 20 bytes and decodes to **128 internal
+//! 16-bit fixed-point samples** ([`StandardAudioDecoder::decode_frame_i16`]), which
+//! on GBA are 4× linearly upsampled and quantized through a 2nd-order error-diffusion
+//! noise shaper into **512 signed 8-bit DirectSound PCM samples**
+//! ([`StandardAudioDecoder::decode_frame`]).
+//!
+//! Note: Earlier versions of this crate referred to this codec as "FastAudio".
+//! In the Nintendo DS SDK, this 3,124-byte codebook codec is the **Standard**
+//! codec (`__SxCodec`), whereas DS "FastAudio" (`-fa` / `__FaCodec`) is a separate
+//! fixed-rate codebook-less codec. The old `FastAudio*` names are retained as
+//! deprecated aliases for backwards compatibility.
 
 use crate::error::{Error, Result};
 
-/// Exact byte length of the FastAudio VQ codebook header (`0x0C34` bytes).
-pub const FASTAUDIO_CODEBOOK_SIZE: usize = 0x0C34;
+/// Exact byte length of the Standard Audio (`__SxCodec`) VQ codebook header (`0x0C34` bytes).
+pub const STANDARD_AUDIO_CODEBOOK_SIZE: usize = 0x0C34;
 
-/// Number of signed 8-bit DirectSound PCM samples produced per FastAudio packet.
-pub const FASTAUDIO_SAMPLES_PER_FRAME: usize = 512;
+/// Number of native 16-bit internal PCM samples produced per packet (used directly on DS).
+pub const STANDARD_AUDIO_INTERNAL_SAMPLES: usize = 128;
+
+/// Number of signed 8-bit GBA DirectSound PCM samples produced per packet (4× upsampled).
+pub const STANDARD_AUDIO_GBA_SAMPLES_PER_FRAME: usize = 512;
 
 /// Packet byte sizes indexed by the 2-bit excitation `mode` field (`0..=3`).
-pub const FASTAUDIO_MODE_PACKET_SIZES: [usize; 4] = [20, 14, 12, 10];
+pub const STANDARD_AUDIO_MODE_PACKET_SIZES: [usize; 4] = [20, 14, 12, 10];
 
-/// Return the compressed packet byte length for a 2-bit FastAudio `mode` (`0..=3`).
+/// Return the compressed packet byte length for a 2-bit Standard Audio `mode` (`0..=3`).
+#[inline]
+#[must_use]
+pub const fn standard_audio_packet_size(mode: u8) -> usize {
+    STANDARD_AUDIO_MODE_PACKET_SIZES[(mode & 3) as usize]
+}
+
+/// Deprecated alias for [`STANDARD_AUDIO_CODEBOOK_SIZE`].
+#[deprecated(
+    since = "0.1.1",
+    note = "renamed to STANDARD_AUDIO_CODEBOOK_SIZE (__SxCodec; DS FastAudio -fa is a separate codec)"
+)]
+pub const FASTAUDIO_CODEBOOK_SIZE: usize = STANDARD_AUDIO_CODEBOOK_SIZE;
+
+/// Deprecated alias for [`STANDARD_AUDIO_GBA_SAMPLES_PER_FRAME`].
+#[deprecated(
+    since = "0.1.1",
+    note = "renamed to STANDARD_AUDIO_GBA_SAMPLES_PER_FRAME (__SxCodec; DS FastAudio -fa is a separate codec)"
+)]
+pub const FASTAUDIO_SAMPLES_PER_FRAME: usize = STANDARD_AUDIO_GBA_SAMPLES_PER_FRAME;
+
+/// Deprecated alias for [`STANDARD_AUDIO_MODE_PACKET_SIZES`].
+#[deprecated(
+    since = "0.1.1",
+    note = "renamed to STANDARD_AUDIO_MODE_PACKET_SIZES (__SxCodec; DS FastAudio -fa is a separate codec)"
+)]
+pub const FASTAUDIO_MODE_PACKET_SIZES: [usize; 4] = STANDARD_AUDIO_MODE_PACKET_SIZES;
+
+/// Deprecated alias for [`standard_audio_packet_size`].
+#[deprecated(
+    since = "0.1.1",
+    note = "renamed to standard_audio_packet_size (__SxCodec; DS FastAudio -fa is a separate codec)"
+)]
 #[inline]
 #[must_use]
 pub const fn fastaudio_packet_size(mode: u8) -> usize {
-    FASTAUDIO_MODE_PACKET_SIZES[(mode & 3) as usize]
+    standard_audio_packet_size(mode)
 }
 
 fn read_u16_le(data: &[u8], off: usize) -> Result<u16> {
@@ -87,12 +131,12 @@ fn iir_filter_slice(lpc_hist: &mut [i32; 8], ex: &[i32], out: &mut [i32], lpc: &
     *lpc_hist = [h0, h1, h2, h3, h4, h5, h6, h7];
 }
 
-/// Parsed 3,124-byte (`0x0C34`) ActImagine FastAudio VQ codebook header.
+/// Parsed 3,124-byte (`0x0C34`) ActImagine Standard Audio (`__SxCodec`) VQ codebook header.
 ///
-/// Stored at the beginning of the audio track in `VXGB` and `VX++` streams and
-/// loaded into VRAM `0x06015300..0x06015F34` on hardware.
+/// Stored at the beginning of the audio track in GBA `VXGB`/`VX++` and Nintendo DS
+/// `VX`/`MODS` streams (loaded into VRAM `0x06015300..0x06015F34` on GBA hardware).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FastAudioCodebook {
+pub struct StandardAudioCodebook {
     /// Three 64-entry × 8-element `i16` reflection-coefficient VQ codebooks.
     pub cb: [[[i16; 8]; 64]; 3],
     /// Eight Q13 fixed-point gain multipliers (`gain = (mult * gain) >> 13`).
@@ -103,10 +147,17 @@ pub struct FastAudioCodebook {
     pub init_gain: i32,
 }
 
-impl FastAudioCodebook {
-    /// Parse a 3,124-byte (`0x0C34`) FastAudio codebook header from `data`.
+/// Deprecated alias for [`StandardAudioCodebook`].
+#[deprecated(
+    since = "0.1.1",
+    note = "renamed to StandardAudioCodebook (__SxCodec; DS FastAudio -fa is a separate codec)"
+)]
+pub type FastAudioCodebook = StandardAudioCodebook;
+
+impl StandardAudioCodebook {
+    /// Parse a 3,124-byte (`0x0C34`) Standard Audio codebook header from `data`.
     pub fn parse(data: &[u8]) -> Result<Self> {
-        if data.len() < FASTAUDIO_CODEBOOK_SIZE {
+        if data.len() < STANDARD_AUDIO_CODEBOOK_SIZE {
             return Err(Error::UnexpectedEof);
         }
         let mut cb = [[[0i16; 8]; 64]; 3];
@@ -137,13 +188,14 @@ impl FastAudioCodebook {
     }
 }
 
-/// Streaming ActImagine FastAudio decoder.
+/// Streaming ActImagine Standard Audio (`__SxCodec`) decoder.
 ///
 /// Reproduces the ARM7TDMI decoder math bit-for-bit (0-tolerance verified
-/// against unmodified retail GBA Video ARM7TDMI machine code).
+/// against unmodified retail GBA Video ARM7TDMI machine code) and decodes
+/// Nintendo DS `VX` / `MODS` codec-1 packets via [`Self::decode_frame_i16`].
 #[derive(Debug, Clone)]
-pub struct FastAudioDecoder {
-    codebook: FastAudioCodebook,
+pub struct StandardAudioDecoder {
+    codebook: StandardAudioCodebook,
     gain: i32,
     buf_idx: usize,
     lpc_hist: [i32; 8],
@@ -155,10 +207,17 @@ pub struct FastAudioDecoder {
     prev_sample: i32,
 }
 
-impl FastAudioDecoder {
+/// Deprecated alias for [`StandardAudioDecoder`].
+#[deprecated(
+    since = "0.1.1",
+    note = "renamed to StandardAudioDecoder (__SxCodec; DS FastAudio -fa is a separate codec)"
+)]
+pub type FastAudioDecoder = StandardAudioDecoder;
+
+impl StandardAudioDecoder {
     /// Create a new decoder initialized with `codebook`.
     #[must_use]
-    pub fn new(codebook: FastAudioCodebook) -> Self {
+    pub fn new(codebook: StandardAudioCodebook) -> Self {
         let init_gain = codebook.init_gain;
         Self {
             codebook,
@@ -190,7 +249,7 @@ impl FastAudioDecoder {
 
     /// Borrow the underlying codebook.
     #[must_use]
-    pub const fn codebook(&self) -> &FastAudioCodebook {
+    pub const fn codebook(&self) -> &StandardAudioCodebook {
         &self.codebook
     }
 
@@ -256,16 +315,11 @@ impl FastAudioDecoder {
         lpc
     }
 
-    /// Decode one compressed FastAudio packet from the start of `packet` into
-    /// `out` (512 signed 8-bit DirectSound PCM samples).
+    /// Decode one compressed Standard Audio packet into internal fixed-point
+    /// synthesis buffer `self.buf[r4_idx][..128]`.
     ///
-    /// Returns the number of compressed input bytes consumed (`10`, `12`, `14`,
-    /// or `20`).
-    pub fn decode_frame(
-        &mut self,
-        packet: &[u8],
-        out: &mut [i8; FASTAUDIO_SAMPLES_PER_FRAME],
-    ) -> Result<usize> {
+    /// Returns `(pkt_len, r4_idx)`.
+    fn decode_frame_internal(&mut self, packet: &[u8]) -> Result<(usize, usize)> {
         let w0 = read_u16_le(packet, 0)?;
         let w1 = read_u16_le(packet, 2)?;
         let pitch = (w0 >> 9) as usize;
@@ -276,7 +330,7 @@ impl FastAudioDecoder {
         let cb1 = ((w1 >> 6) & 0x3F) as usize;
         let cb2 = (w1 & 0x3F) as usize;
 
-        let pkt_len = fastaudio_packet_size(mode);
+        let pkt_len = standard_audio_packet_size(mode);
         if packet.len() < pkt_len {
             return Err(Error::UnexpectedEof);
         }
@@ -412,12 +466,50 @@ impl FastAudioDecoder {
         }
 
         self.buf_idx ^= 1;
+        Ok((pkt_len, r4_idx))
+    }
+
+    /// Decode one compressed Standard Audio (`__SxCodec`) packet from the start
+    /// of `packet` into `out` (**128 native signed 16-bit PCM samples**).
+    ///
+    /// This outputs the internal 128-sample LPC synthesis buffer directly
+    /// (clamped to `i16`), without GBA's 4× linear upsampling or 8-bit
+    /// DirectSound noise shaper. This is the native output format used by
+    /// Nintendo DS Mobiclip (`VXDS` / `MODS` codec 1).
+    ///
+    /// Returns the number of compressed input bytes consumed (`10`, `12`, `14`,
+    /// or `20`).
+    pub fn decode_frame_i16(
+        &mut self,
+        packet: &[u8],
+        out: &mut [i16; STANDARD_AUDIO_INTERNAL_SAMPLES],
+    ) -> Result<usize> {
+        let (pkt_len, r4_idx) = self.decode_frame_internal(packet)?;
+        let synth = &self.buf[r4_idx][..STANDARD_AUDIO_INTERNAL_SAMPLES];
+        for (dst, &s) in out.iter_mut().zip(synth.iter()) {
+            *dst = s.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+        }
+        Ok(pkt_len)
+    }
+
+    /// Decode one compressed Standard Audio (`__SxCodec`) packet from the start
+    /// of `packet` into `out` (**512 signed 8-bit GBA DirectSound PCM samples**,
+    /// 4× linearly upsampled with 2nd-order error-diffusion noise shaping).
+    ///
+    /// Returns the number of compressed input bytes consumed (`10`, `12`, `14`,
+    /// or `20`).
+    pub fn decode_frame(
+        &mut self,
+        packet: &[u8],
+        out: &mut [i8; STANDARD_AUDIO_GBA_SAMPLES_PER_FRAME],
+    ) -> Result<usize> {
+        let (pkt_len, r4_idx) = self.decode_frame_internal(packet)?;
 
         // 4x linear upsampling + 2nd-order error-diffusion noise shaping -> 512 i8 samples
         let mut ip = self.ns_ip;
         let mut fp = self.ns_fp;
         let mut sl = self.prev_sample;
-        let synth = &self.buf[r4_idx][..128];
+        let synth = &self.buf[r4_idx][..STANDARD_AUDIO_INTERNAL_SAMPLES];
         let (out_chunks, _) = out.as_chunks_mut::<4>();
         for (&sb, dst) in synth.iter().zip(out_chunks.iter_mut()) {
             let s0 = sl.wrapping_mul(3).wrapping_add(sb) >> 2;
@@ -436,32 +528,93 @@ impl FastAudioDecoder {
         Ok(pkt_len)
     }
 
-    /// Decode a contiguous slice of FastAudio packets into `out` until either
-    /// `packets` is exhausted or `out` cannot hold another 512-sample frame.
+    /// Decode a contiguous slice of Standard Audio packets into native 16-bit
+    /// PCM (`out`, 128 samples per packet) until either `packets` is exhausted
+    /// or `out` cannot hold another 128-sample frame.
     ///
     /// Returns `(bytes_consumed, samples_written)`.
-    pub fn decode_stream_into(&mut self, packets: &[u8], out: &mut [i8]) -> Result<(usize, usize)> {
+    pub fn decode_stream_i16_into(
+        &mut self,
+        packets: &[u8],
+        out: &mut [i16],
+    ) -> Result<(usize, usize)> {
         let mut in_pos = 0usize;
         let mut out_pos = 0usize;
-        let (out_frames, _) = out.as_chunks_mut::<FASTAUDIO_SAMPLES_PER_FRAME>();
+        let (out_frames, _) = out.as_chunks_mut::<STANDARD_AUDIO_INTERNAL_SAMPLES>();
         for frame_out in out_frames {
             if in_pos + 4 > packets.len() {
                 break;
             }
             let w1 = read_u16_le(packets, in_pos + 2)?;
             let mode = ((w1 >> 12) & 3) as u8;
-            let pkt_len = fastaudio_packet_size(mode);
+            let pkt_len = standard_audio_packet_size(mode);
+            if in_pos + pkt_len > packets.len() {
+                break;
+            }
+            let used = self.decode_frame_i16(&packets[in_pos..], frame_out)?;
+            in_pos += used;
+            out_pos += STANDARD_AUDIO_INTERNAL_SAMPLES;
+        }
+        Ok((in_pos, out_pos))
+    }
+
+    /// Decode up to `max_frames` Standard Audio packets into an owned `Vec<i16>`
+    /// (128 native 16-bit samples per packet).
+    #[cfg(feature = "alloc")]
+    pub fn decode_stream_i16(
+        &mut self,
+        packets: &[u8],
+        max_frames: usize,
+    ) -> Result<alloc::vec::Vec<i16>> {
+        let est_frames = max_frames.min(packets.len() / 10);
+        let mut out =
+            alloc::vec::Vec::with_capacity(est_frames * STANDARD_AUDIO_INTERNAL_SAMPLES);
+        let mut in_pos = 0usize;
+        let mut frames = 0usize;
+        let mut frame = [0i16; STANDARD_AUDIO_INTERNAL_SAMPLES];
+        while frames < max_frames && in_pos + 4 <= packets.len() {
+            let w1 = read_u16_le(packets, in_pos + 2)?;
+            let mode = ((w1 >> 12) & 3) as u8;
+            let pkt_len = standard_audio_packet_size(mode);
+            if in_pos + pkt_len > packets.len() {
+                break;
+            }
+            let used = self.decode_frame_i16(&packets[in_pos..], &mut frame)?;
+            out.extend_from_slice(&frame);
+            in_pos += used;
+            frames += 1;
+        }
+        Ok(out)
+    }
+
+    /// Decode a contiguous slice of Standard Audio packets into GBA 8-bit
+    /// DirectSound PCM (`out`, 512 samples per packet) until either `packets`
+    /// is exhausted or `out` cannot hold another 512-sample frame.
+    ///
+    /// Returns `(bytes_consumed, samples_written)`.
+    pub fn decode_stream_into(&mut self, packets: &[u8], out: &mut [i8]) -> Result<(usize, usize)> {
+        let mut in_pos = 0usize;
+        let mut out_pos = 0usize;
+        let (out_frames, _) = out.as_chunks_mut::<STANDARD_AUDIO_GBA_SAMPLES_PER_FRAME>();
+        for frame_out in out_frames {
+            if in_pos + 4 > packets.len() {
+                break;
+            }
+            let w1 = read_u16_le(packets, in_pos + 2)?;
+            let mode = ((w1 >> 12) & 3) as u8;
+            let pkt_len = standard_audio_packet_size(mode);
             if in_pos + pkt_len > packets.len() {
                 break;
             }
             let used = self.decode_frame(&packets[in_pos..], frame_out)?;
             in_pos += used;
-            out_pos += FASTAUDIO_SAMPLES_PER_FRAME;
+            out_pos += STANDARD_AUDIO_GBA_SAMPLES_PER_FRAME;
         }
         Ok((in_pos, out_pos))
     }
 
-    /// Decode up to `max_frames` FastAudio packets into an owned `Vec<i8>`.
+    /// Decode up to `max_frames` Standard Audio packets into an owned `Vec<i8>`
+    /// (512 GBA 8-bit DirectSound samples per packet).
     #[cfg(feature = "alloc")]
     pub fn decode_stream(
         &mut self,
@@ -469,14 +622,15 @@ impl FastAudioDecoder {
         max_frames: usize,
     ) -> Result<alloc::vec::Vec<i8>> {
         let est_frames = max_frames.min(packets.len() / 10);
-        let mut out = alloc::vec::Vec::with_capacity(est_frames * FASTAUDIO_SAMPLES_PER_FRAME);
+        let mut out =
+            alloc::vec::Vec::with_capacity(est_frames * STANDARD_AUDIO_GBA_SAMPLES_PER_FRAME);
         let mut in_pos = 0usize;
         let mut frames = 0usize;
-        let mut frame = [0i8; FASTAUDIO_SAMPLES_PER_FRAME];
+        let mut frame = [0i8; STANDARD_AUDIO_GBA_SAMPLES_PER_FRAME];
         while frames < max_frames && in_pos + 4 <= packets.len() {
             let w1 = read_u16_le(packets, in_pos + 2)?;
             let mode = ((w1 >> 12) & 3) as u8;
-            let pkt_len = fastaudio_packet_size(mode);
+            let pkt_len = standard_audio_packet_size(mode);
             if in_pos + pkt_len > packets.len() {
                 break;
             }

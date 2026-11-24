@@ -2,8 +2,8 @@ use std::hint::black_box;
 use std::time::Instant;
 
 use mobiclip::{
-    apply_deblock, decode_adpcm2_channel, decode_frame, decode_iframe, FastAudioCodebook,
-    FastAudioDecoder, FASTAUDIO_SAMPLES_PER_FRAME,
+    apply_deblock, decode_adpcm2_channel, decode_frame, decode_iframe, StandardAudioCodebook,
+    StandardAudioDecoder, STANDARD_AUDIO_GBA_SAMPLES_PER_FRAME,
 };
 
 fn main() {
@@ -125,8 +125,8 @@ fn main() {
         ((iters * 240 * 160) as f64 / secs) / 1_000_000.0
     );
 
-    // Mobiclip GBA v2 FastAudio: decode 128 frames (65536 samples) mixing keyframe + pitched/unvoiced P-frames.
-    let cb = FastAudioCodebook::parse(include_bytes!("../tests/golden/fastaudio_synth_cb.bin"))
+    // Mobiclip GBA v2 / DS Standard Audio (__SxCodec): decode 128 frames (65536 GBA samples) mixing keyframe + pitched/unvoiced P-frames.
+    let cb = StandardAudioCodebook::parse(include_bytes!("../tests/golden/fastaudio_synth_cb.bin"))
         .unwrap();
     let seq_pitched = include_bytes!("../tests/golden/fastaudio_seq_pitched_in.bin");
     let seq_unvoiced = include_bytes!("../tests/golden/fastaudio_seq_unvoiced_in.bin");
@@ -136,8 +136,8 @@ fn main() {
         fastaudio_stream.extend_from_slice(seq_pitched);
         fastaudio_stream.extend_from_slice(seq_unvoiced);
     }
-    let mut fastaudio_dec = FastAudioDecoder::new(cb);
-    let mut fa_out = vec![0i8; 256 * FASTAUDIO_SAMPLES_PER_FRAME];
+    let mut fastaudio_dec = StandardAudioDecoder::new(cb);
+    let mut fa_out = vec![0i8; 256 * STANDARD_AUDIO_GBA_SAMPLES_PER_FRAME];
     // Warm up and verify exact sample count.
     let (fa_bytes, fa_samples) = fastaudio_dec
         .decode_stream_into(&fastaudio_stream, &mut fa_out)
@@ -154,9 +154,9 @@ fn main() {
     }
     let elapsed = start.elapsed();
     let secs = elapsed.as_secs_f64();
-    let frames_per_iter = fa_samples / FASTAUDIO_SAMPLES_PER_FRAME;
+    let frames_per_iter = fa_samples / STANDARD_AUDIO_GBA_SAMPLES_PER_FRAME;
     println!(
-        "v2 FastAudio ({} frames / {} samples): {:.2} ns/frame ({:.2} MSamples/sec)",
+        "v2 StandardAudio ({} frames / {} samples): {:.2} ns/frame ({:.2} MSamples/sec)",
         frames_per_iter,
         fa_samples,
         elapsed.as_nanos() as f64 / (fa_iters * frames_per_iter) as f64,

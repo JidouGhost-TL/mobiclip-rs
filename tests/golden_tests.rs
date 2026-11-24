@@ -324,9 +324,9 @@ fn synthetic_stream_scan_roundtrip() {
 // =====================================================================
 
 fn fastaudio_case(input: &[u8], expected: &[u8], label: &str) {
-    let cb = mobiclip::FastAudioCodebook::parse(include_bytes!("golden/fastaudio_synth_cb.bin"))
+    let cb = mobiclip::StandardAudioCodebook::parse(include_bytes!("golden/fastaudio_synth_cb.bin"))
         .unwrap();
-    let mut dec = mobiclip::FastAudioDecoder::new(cb);
+    let mut dec = mobiclip::StandardAudioDecoder::new(cb);
     let mut out = vec![0i8; expected.len()];
     let (consumed, written) = dec.decode_stream_into(input, &mut out).unwrap();
     assert_eq!(consumed, input.len(), "{label} consumed bytes");
@@ -449,12 +449,29 @@ fn v2_vxgb_synthetic_container_and_audio() {
     assert_eq!(view.chapter_count().unwrap(), 2);
     assert_eq!(view.chapter_start_frame(1).unwrap(), 60);
 
-    let mut dec = view.fastaudio_decoder().unwrap();
-    let mut pcm = [0i8; 512];
-    let used = dec.decode_frame(view.fastaudio_packets(), &mut pcm).unwrap();
+    let mut dec = view.standard_audio_decoder().unwrap();
+    let mut pcm = [0i8; mobiclip::STANDARD_AUDIO_GBA_SAMPLES_PER_FRAME];
+    let used = dec.decode_frame(view.standard_audio_packets(), &mut pcm).unwrap();
     assert_eq!(used, 10);
     let got: Vec<u8> = pcm.iter().map(|&s| s as u8).collect();
     assert_eq!(got.as_slice(), &expected[..]);
+
+    // Also verify native 128-sample i16 output (used directly on Nintendo DS VX/MODS)
+    let mut dec16 = view.standard_audio_decoder().unwrap();
+    let mut pcm16 = [0i16; mobiclip::STANDARD_AUDIO_INTERNAL_SAMPLES];
+    let used16 = dec16
+        .decode_frame_i16(view.standard_audio_packets(), &mut pcm16)
+        .unwrap();
+    assert_eq!(used16, 10);
+    assert!(pcm16.iter().any(|&s| s != 0));
+    #[cfg(feature = "alloc")]
+    {
+        let mut dec16_stream = view.standard_audio_decoder().unwrap();
+        let streamed = dec16_stream
+            .decode_stream_i16(view.standard_audio_packets(), 1)
+            .unwrap();
+        assert_eq!(streamed.as_slice(), &pcm16);
+    }
 
     #[cfg(feature = "alloc")]
     {

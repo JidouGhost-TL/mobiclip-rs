@@ -16,8 +16,10 @@
 //! - **Mobiclip GBA v2 (`v2`)**: hardware-accurate 64 MiB **GBA Matrix**
 //!   bank-switching mapper ([`v2::GbaMatrixMapper`]), zero-copy `VXGB` / `VX++`
 //!   stream parser ([`v2::VxgbStreamView`]), Majesco `SFCD` archive parser
-//!   ([`v2::SfcdArchive`]), and bit-exact **ActImagine FastAudio** 8-pole LPC
-//!   decoder ([`v2::FastAudioDecoder`]).
+//!   ([`v2::SfcdArchive`]), and bit-exact **ActImagine Standard Audio**
+//!   (`__SxCodec`) 8-pole LPC decoder ([`v2::StandardAudioDecoder`], producing
+//!   either 128 native 16-bit PCM samples for DS `VX`/`MODS` codec 1 or 512
+//!   4×-upsampled 8-bit GBA DirectSound samples).
 //! - **Golden tested**: decoded output is verified byte-for-byte
 //!   (`assert_eq!`, zero tolerance) against the real ARM7TDMI decoder
 //!   routines executed in an ARM emulator on clean-room synthetic inputs.
@@ -61,8 +63,15 @@ pub use error::{Error, Result};
 #[cfg(feature = "alloc")]
 pub use v2::{scan_vxgb_streams, VxgbStreamInfo};
 pub use v2::{
-    fastaudio_packet_size, FastAudioCodebook, FastAudioDecoder, GbaMatrixMapper, SfcdArchive,
-    SfcdEntry, VxgbHeader, VxgbStreamView, FASTAUDIO_CODEBOOK_SIZE, FASTAUDIO_SAMPLES_PER_FRAME,
+    standard_audio_packet_size, GbaMatrixMapper, SfcdArchive, SfcdEntry, StandardAudioCodebook,
+    StandardAudioDecoder, VxgbHeader, VxgbStreamView, STANDARD_AUDIO_CODEBOOK_SIZE,
+    STANDARD_AUDIO_GBA_SAMPLES_PER_FRAME, STANDARD_AUDIO_INTERNAL_SAMPLES,
+    STANDARD_AUDIO_MODE_PACKET_SIZES,
+};
+#[allow(deprecated)]
+pub use v2::{
+    fastaudio_packet_size, FastAudioCodebook, FastAudioDecoder, FASTAUDIO_CODEBOOK_SIZE,
+    FASTAUDIO_SAMPLES_PER_FRAME,
 };
 pub use version::MobiclipVersion;
 pub use video::{

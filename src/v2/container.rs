@@ -2,7 +2,9 @@
 //! mapper, and Majesco `SFCD` archive parser.
 
 use crate::error::{Error, Result};
-use crate::v2::audio::{FastAudioCodebook, FastAudioDecoder, FASTAUDIO_CODEBOOK_SIZE};
+use crate::v2::audio::{
+    StandardAudioCodebook, StandardAudioDecoder, STANDARD_AUDIO_CODEBOOK_SIZE,
+};
 
 /// FourCC magic for single-movie 64 MiB Mobiclip GBA v2 streams (*Shrek*,
 /// *Shrek 2*, *Shark Tale*).
@@ -239,7 +241,7 @@ impl<'a> VxgbStreamView<'a> {
         let aud_off = header.audio_offset as usize;
         let ch_off = header.chapter_offset as usize;
         let aud_cb_end = aud_off
-            .checked_add(FASTAUDIO_CODEBOOK_SIZE)
+            .checked_add(STANDARD_AUDIO_CODEBOOK_SIZE)
             .ok_or(Error::UnexpectedEof)?;
         if rest.len() < ch_off || aud_cb_end > ch_off {
             return Err(Error::UnexpectedEof);
@@ -257,26 +259,46 @@ impl<'a> VxgbStreamView<'a> {
         &self.stream[VXGB_VIDEO_DATA_OFFSET..self.header.audio_offset as usize]
     }
 
-    /// Raw 3,124-byte (`0x0C34`) FastAudio VQ codebook header.
+    /// Raw 3,124-byte (`0x0C34`) Standard Audio (`__SxCodec`) VQ codebook header.
     #[must_use]
-    pub fn fastaudio_codebook_bytes(&self) -> &'a [u8] {
+    pub fn standard_audio_codebook_bytes(&self) -> &'a [u8] {
         let start = self.header.audio_offset as usize;
-        &self.stream[start..start + FASTAUDIO_CODEBOOK_SIZE]
+        &self.stream[start..start + STANDARD_AUDIO_CODEBOOK_SIZE]
     }
 
-    /// Packed FastAudio packet stream (`header.audio_offset + 0x0C34 .. header.chapter_offset`).
+    /// Packed Standard Audio packet stream (`header.audio_offset + 0x0C34 .. header.chapter_offset`).
     #[must_use]
-    pub fn fastaudio_packets(&self) -> &'a [u8] {
-        let start = self.header.audio_offset as usize + FASTAUDIO_CODEBOOK_SIZE;
+    pub fn standard_audio_packets(&self) -> &'a [u8] {
+        let start = self.header.audio_offset as usize + STANDARD_AUDIO_CODEBOOK_SIZE;
         let end = self.header.chapter_offset as usize;
         &self.stream[start..end]
     }
 
-    /// Construct a ready-to-use [`FastAudioDecoder`] initialized with this
+    /// Construct a ready-to-use [`StandardAudioDecoder`] initialized with this
     /// stream's VQ codebook.
-    pub fn fastaudio_decoder(&self) -> Result<FastAudioDecoder> {
-        let cb = FastAudioCodebook::parse(self.fastaudio_codebook_bytes())?;
-        Ok(FastAudioDecoder::new(cb))
+    pub fn standard_audio_decoder(&self) -> Result<StandardAudioDecoder> {
+        let cb = StandardAudioCodebook::parse(self.standard_audio_codebook_bytes())?;
+        Ok(StandardAudioDecoder::new(cb))
+    }
+
+    /// Deprecated alias for [`Self::standard_audio_codebook_bytes`].
+    #[deprecated(since = "0.1.1", note = "renamed to standard_audio_codebook_bytes")]
+    #[must_use]
+    pub fn fastaudio_codebook_bytes(&self) -> &'a [u8] {
+        self.standard_audio_codebook_bytes()
+    }
+
+    /// Deprecated alias for [`Self::standard_audio_packets`].
+    #[deprecated(since = "0.1.1", note = "renamed to standard_audio_packets")]
+    #[must_use]
+    pub fn fastaudio_packets(&self) -> &'a [u8] {
+        self.standard_audio_packets()
+    }
+
+    /// Deprecated alias for [`Self::standard_audio_decoder`].
+    #[deprecated(since = "0.1.1", note = "renamed to standard_audio_decoder")]
+    pub fn fastaudio_decoder(&self) -> Result<StandardAudioDecoder> {
+        self.standard_audio_decoder()
     }
 
     /// Number of chapters listed in the chapter table at `header.chapter_offset`.
