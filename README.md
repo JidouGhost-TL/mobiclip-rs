@@ -1,8 +1,11 @@
 # mobiclip
 
+[![License](https://img.shields.io/badge/license-MIT%2FApache--2.0-blue.svg)](#license)
+[![no_std](https://img.shields.io/badge/no__std-compatible-success.svg)](#features)
+
 **Pure Rust, zero-dependency, byte-exact decoder for ActImagine Mobiclip (GBA v1 Audio + BGR555 Video, GBA v2 `VXGB`/`VX++` + FastAudio, and GBA Video Containers).**
 
-> **Looking for a ready-to-use GBA reverse-engineering CLI?** [`gbakit`](https://github.com/JidouGhost-TL/gbakit) at https://github.com/JidouGhost-TL/gbakit
+> **Looking for a ready-to-use GBA reverse-engineering CLI?** Explore **[gbakit](https://github.com/JidouGhost-TL/gbakit)** for corpus-wide GBA ROM scanning, audio/video extraction, and tooling across the entire gbakit ecosystem.
 
 This crate implements the **ActImagine Mobiclip GBA v1** codec found in 35 retail GBA games (188 verified streams) and **ActImagine Mobiclip GBA v2** (`VXGB` / `VX++` container, 64 MiB GBA Matrix mapper, and byte-exact **FastAudio** LPC/CELP decoder) from the 64 MiB DreamWorks *Game Boy Advance Video* cartridges, plus full generation detection across all 32 retail *Game Boy Advance Video* cartridges — with byte-exact ARM7TDMI golden tests, `no_std` support, and zero external dependencies.
 
@@ -14,7 +17,15 @@ This crate implements the **ActImagine Mobiclip GBA v1** codec found in 35 retai
 
 ### Version & Generation Detection
 
-- `MobiclipVersion` (`#[non_exhaustive]`) covers all 5 retail GBA generations: `GbaV1` (35 retail GBA games), `GbaV1Video` (4 Nintendo *Pokémon* GBA Video carts), `GbaV2` (4 DreamWorks 64 MiB `VXGB`/`VX++` carts), `GbaVideoMajescoV1` (14 early Majesco/4Kids carts), and `GbaVideoMajescoV2` (10 late Majesco `SFCD`/`.mmstr` carts), with `MobiclipVersion::detect_from_bytes(rom: &[u8])` and `is_actimagine_mobiclip()`.
+`MobiclipVersion` (`#[non_exhaustive]`) covers all 5 retail GBA generations via `MobiclipVersion::detect_from_bytes(rom: &[u8])` and `is_actimagine_mobiclip()`:
+
+| Generation | Corpus Share | Container / Format | Codec Stack |
+|---|---:|---|---|
+| `GbaV1` | 35 GBA games (188 streams) | 32-byte Mobiclip header | Native BGR555 BTC/binary-tree video + 2-bit ADPCM / PCM16 audio |
+| `GbaV1Video` | 4 carts (*Pokémon* GBA Video, 32 MiB) | Standalone cartridge player | ActImagine Mobiclip v1 native BGR555 BTC/binary-tree video |
+| `GbaV2` | 4 carts (DreamWorks, 64 MiB Matrix) | `VXGB` / `VX++` | YUV420 quadtree video + ActImagine FastAudio 8-pole LPC |
+| `GbaVideoMajescoV1` | 14 carts (early Majesco/4Kids, 32 MiB) | Hydrogen `StreamBase` | Codebook video + `SoundPlayer_ADPCM` |
+| `GbaVideoMajescoV2` | 10 carts (late Majesco, 32 MiB) | `SFCD` / `.mmstr` archive | Late Majesco GBA Video player |
 
 ### Mobiclip GBA v1 Container, Audio & Video
 
@@ -73,7 +84,16 @@ Run:
 cargo bench --bench bench_mobiclip
 ```
 
-The benchmark (`harness = false`) reports v1 ADPCM audio decode (MS/s), v1 video I-frame / P-frame / Type-2 / deblock decode (fps & MPixels/s), and v2 `FastAudioDecoder` throughput (ns/frame & MS/s).
+The benchmark (`harness = false`) reports v1 ADPCM audio decode, v1 video I-frame / P-frame / Type-2 / deblock decode, and v2 `FastAudioDecoder` throughput:
+
+| Benchmark | Throughput |
+|---|---:|
+| v1 ADPCM audio decode | ~288 MSamples/s |
+| v1 video I-frame (`240×160` BGR555) | ~203,800 fps (~7.83 GPixels/s) |
+| v1 video P-frame (skip, `240×160`) | ~114,600 fps (~4.40 GPixels/s) |
+| v1 video Type-2 (skip + deblock, `240×160`) | ~84,700 fps (~3.26 GPixels/s) |
+| v1 deblock pass (`240×160`) | ~378,900 fps (~14.55 GPixels/s) |
+| v2 `FastAudioDecoder` (512 samples/frame) | ~1.19 µs/frame (~429 MSamples/s) |
 
 ## Clean-room & local-only policy
 

@@ -6,7 +6,7 @@ authors = ["The gbakit Authors"]
 description = "Pure Rust, zero-dependency, byte-exact decoder for ActImagine Mobiclip GBA v1/v2 audio, BGR555 video, and GBA Video containers"
 readme = "README.md"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/JidouGhost-TL/gbakit"
+repository = "https://github.com/jidoughost-tl/mobiclip-rs"
 keywords = ["gba", "mobiclip", "video", "adpcm", "codec"]
 categories = ["multimedia::video", "multimedia::audio", "no-std"]
 

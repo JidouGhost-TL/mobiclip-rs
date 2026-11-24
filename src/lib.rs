@@ -22,12 +22,17 @@
 //!   (`assert_eq!`, zero tolerance) against the real ARM7TDMI decoder
 //!   routines executed in an ARM emulator on clean-room synthetic inputs.
 //!
-//! ## Example
+//! ## Quickstart
 //! ```rust
-//! use mobiclip::AudioDecoderState;
+//! use mobiclip::{decode_adpcm2_channel, AudioDecoderState};
 //!
 //! let mut state = AudioDecoderState::new(0, 0);
 //! let _sample = state.decode_sample(1);
+//!
+//! let payload: &[u8] = &[0, 0, 0, 0, 0, 0, 0, 0];
+//! let mut out = [0i8; 16];
+//! let written = decode_adpcm2_channel(payload, 32, &mut out).unwrap();
+//! assert_eq!(written, 16);
 //! ```
 
 #![cfg_attr(not(feature = "std"), no_std)]
