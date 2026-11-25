@@ -29,12 +29,12 @@ pub const MATRIX_REG_STATUS: u32 = 0x0800_0180;
 /// Busy bit mask polled on [`MATRIX_REG_STATUS`].
 pub const MATRIX_BUSY_MASK: u32 = 0x1000;
 
-/// Byte length of the `VXGB` / `VX++` fixed header prefix (`48` bytes, padded
-/// to a `2048`-byte / 4-sector header block before video data).
-pub const VXGB_HEADER_SIZE: usize = 48;
+/// Byte length of the `VXGB` / `VX++` fixed stream header (`56` bytes, `+0x00..+0x37`).
+pub const VXGB_HEADER_SIZE: usize = 56;
 
-/// Byte offset of the video payload relative to the start of a `VXGB` / `VX++` stream.
-pub const VXGB_VIDEO_DATA_OFFSET: usize = 0x0800;
+/// Byte offset of the contiguous video bitstream relative to the start of a
+/// `VXGB` / `VX++` stream (`+0x0038`, immediately after the 56-byte header).
+pub const VXGB_VIDEO_DATA_OFFSET: usize = 0x0038;
 
 fn read_u16_le(data: &[u8], off: usize) -> Result<u16> {
     let end = off.checked_add(2).ok_or(Error::UnexpectedEof)?;
@@ -137,7 +137,7 @@ impl<'a> GbaMatrixMapper<'a> {
     }
 }
 
-/// Parsed 48-byte Mobiclip GBA v2 (`VXGB` / `VX++`) stream header.
+/// Parsed 56-byte Mobiclip GBA v2 (`VXGB` / `VX++`) stream header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct VxgbHeader {
     /// FourCC magic: [`MAGIC_VXGB`] (`b"VXGB"`) or [`MAGIC_VXPP`] (`b"VX++"`).
@@ -150,11 +150,11 @@ pub struct VxgbHeader {
     pub height: u32,
     /// DirectSound audio playback sample rate in Hz (`12_483` in retail carts).
     pub audio_sample_rate: u32,
-    /// Quantizer / stream parameter word at `+0x14`.
+    /// Quantizer / stream parameter word at `+0x14` (`32`/`34` for `VXGB`, `0` for `VX++`).
     pub quant_param: u32,
     /// Audio/video ring buffer size word at `+0x18` (typically `0x4000`).
     pub buffer_size: u32,
-    /// Relative byte offset from stream start to the FastAudio codebook + track.
+    /// Relative byte offset from stream start to the Standard Audio codebook + track.
     pub audio_offset: u32,
     /// Relative byte offset from stream start to the chapter/scene table.
     pub chapter_offset: u32,
@@ -162,12 +162,16 @@ pub struct VxgbHeader {
     pub sync_count: u32,
     /// Relative byte offset from stream start to the keyframe seek table.
     pub seek_offset: u32,
-    /// Number of keyframe seek entries at `seek_offset`.
+    /// Number of 16-byte keyframe seek entries at `seek_offset`.
     pub seek_count: u32,
+    /// Stream metadata word 0 at `+0x30`.
+    pub meta_word_0: u32,
+    /// Stream metadata word 1 at `+0x34`.
+    pub meta_word_1: u32,
 }
 
 impl VxgbHeader {
-    /// Parse and structurally validate a `VXGB` or `VX++` header at `data[0..48]`.
+    /// Parse and structurally validate a `VXGB` or `VX++` header at `data[0..56]`.
     pub fn parse(data: &[u8]) -> Result<Self> {
         if data.len() < VXGB_HEADER_SIZE {
             return Err(Error::UnexpectedEof);
@@ -189,6 +193,8 @@ impl VxgbHeader {
             sync_count: read_u32_le(data, 0x24)?,
             seek_offset: read_u32_le(data, 0x28)?,
             seek_count: read_u32_le(data, 0x2C)?,
+            meta_word_0: read_u32_le(data, 0x30)?,
+            meta_word_1: read_u32_le(data, 0x34)?,
         };
         header.validate()?;
         Ok(header)
@@ -253,7 +259,7 @@ impl<'a> VxgbStreamView<'a> {
         })
     }
 
-    /// Raw video track payload (`+0x0800..header.audio_offset`).
+    /// Raw video track payload (`+0x0038..header.audio_offset`).
     #[must_use]
     pub fn video_data(&self) -> &'a [u8] {
         &self.stream[VXGB_VIDEO_DATA_OFFSET..self.header.audio_offset as usize]
@@ -317,6 +323,26 @@ impl<'a> VxgbStreamView<'a> {
             .and_then(|v| v.checked_add((index as usize).checked_mul(4)?))
             .ok_or(Error::UnexpectedEof)?;
         read_u32_le(self.stream, off)
+    }
+
+    /// Read keyframe seek entry `index` at `header.seek_offset`.
+    ///
+    /// Returns `(frame_idx, video_bit_offset, audio_byte_offset)` where:
+    /// - `frame_idx`: 0-based video frame number of the keyframe.
+    /// - `video_bit_offset`: exact bit offset from `+0x0038` ([`VXGB_VIDEO_DATA_OFFSET`]).
+    /// - `audio_byte_offset`: byte offset from `header.audio_offset` (`0x0C34` for frame 0).
+    pub fn seek_entry(&self, index: u32) -> Result<(u32, u32, u32)> {
+        if index >= self.header.seek_count {
+            return Err(Error::InvalidFrameIndex(index));
+        }
+        let off = (self.header.seek_offset as usize)
+            .checked_add((index as usize).checked_mul(16).ok_or(Error::UnexpectedEof)?)
+            .ok_or(Error::UnexpectedEof)?;
+        let frame_idx = read_u32_le(self.stream, off)?;
+        let video_bit_offset = read_u32_le(self.stream, off + 4)?;
+        let audio_byte_offset = read_u32_le(self.stream, off + 8)?;
+        let _reserved = read_u32_le(self.stream, off + 12)?;
+        Ok((frame_idx, video_bit_offset, audio_byte_offset))
     }
 }
 

@@ -64,9 +64,9 @@ pub use error::{Error, Result};
 pub use v2::{scan_vxgb_streams, VxgbStreamInfo};
 pub use v2::{
     standard_audio_packet_size, GbaMatrixMapper, SfcdArchive, SfcdEntry, StandardAudioCodebook,
-    StandardAudioDecoder, VxgbHeader, VxgbStreamView, STANDARD_AUDIO_CODEBOOK_SIZE,
-    STANDARD_AUDIO_GBA_SAMPLES_PER_FRAME, STANDARD_AUDIO_INTERNAL_SAMPLES,
-    STANDARD_AUDIO_MODE_PACKET_SIZES,
+    StandardAudioDecoder, VxgbBitReader, VxgbHeader, VxgbStreamView, VxgbVideoDecoder,
+    STANDARD_AUDIO_CODEBOOK_SIZE, STANDARD_AUDIO_GBA_SAMPLES_PER_FRAME,
+    STANDARD_AUDIO_INTERNAL_SAMPLES, STANDARD_AUDIO_MODE_PACKET_SIZES,
 };
 #[allow(deprecated)]
 pub use v2::{
