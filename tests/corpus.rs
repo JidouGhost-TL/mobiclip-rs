@@ -14,7 +14,10 @@
 //! these tests through `tools/run-corpus-safe.sh`.
 
 use formatkit_corpus_test::{corpus_root, hash_bytes, run_dir, Args, Digest};
-use mobiclip::ds::{FastAudioDecoder, DS_SAMPLES_PER_PACKET, FAST_AUDIO_PACKET_SIZE};
+use mobiclip::ds::{
+    decode_pcm_packet, FastAudioDecoder, ImaAdpcmDecoder, DS_SAMPLES_PER_PACKET,
+    FAST_AUDIO_PACKET_SIZE, IMA_ADPCM_KEY_HEADER_SIZE, IMA_ADPCM_PACKET_SIZE, PCM_PACKET_SIZE,
+};
 use mobiclip::v2::{
     standard_audio_packet_size, StandardAudioCodebook, StandardAudioDecoder,
     STANDARD_AUDIO_INTERNAL_SAMPLES,
@@ -217,4 +220,119 @@ impl Digest for FastAudio {
 #[test]
 fn ds_fastaudio_matches_retail_decoder() {
     run_dir("mobiclip-ds-fastaudio", &FastAudio);
+}
+
+// ------------------------------------------------------------------------------------------
+// IMA-ADPCM (codec 3): `args.key_packets` lists the packets preceded by a 4-byte key header.
+
+struct ImaAdpcm;
+
+impl Digest for ImaAdpcm {
+    fn digest(&self, bytes: &[u8], args: &Args) -> Res<Value> {
+        let keys: Vec<u64> = args
+            .get("key_packets")
+            .and_then(Value::as_array)
+            .ok_or_else(|| malformed("args", "missing key_packets"))?
+            .iter()
+            .map(|v| {
+                v.as_u64()
+                    .ok_or_else(|| malformed("args", "key_packets entry"))
+            })
+            .collect::<Res<_>>()?;
+        let mut dec = ImaAdpcmDecoder::new();
+        let mut pcm = Vec::new();
+        let mut frame = [0i16; DS_SAMPLES_PER_PACKET];
+        let (mut pos, mut n, mut k) = (0usize, 0u64, 0usize);
+        while pos < bytes.len() {
+            let header = keys.get(k) == Some(&n);
+            if header {
+                k += 1;
+            }
+            pos += dec
+                .decode_packet_with_header(&bytes[pos..], header, &mut frame)
+                .map_err(|e| malformed("decode", e))?;
+            pcm.extend_from_slice(&frame);
+            n += 1;
+        }
+        if k != keys.len() {
+            return Err(malformed("args", "key_packets past the end of the stream"));
+        }
+        debug_assert_eq!(
+            bytes.len(),
+            n as usize * IMA_ADPCM_PACKET_SIZE + keys.len() * IMA_ADPCM_KEY_HEADER_SIZE
+        );
+        check_expected("mobiclip-ds-ima-adpcm", args, DS_SAMPLES_PER_PACKET, &pcm)?;
+        let sat = saturated(&pcm);
+        let mut cov = vec![if keys.first() == Some(&0) {
+            "header:start".to_string()
+        } else {
+            "start:no-header".to_string()
+        }];
+        if keys.len() > 1 {
+            cov.push("header:in-stream".into());
+        }
+        if sat > 0 {
+            cov.push("clamp:saturates".into());
+        }
+        Ok(json!({
+            "coverage": sorted(cov),
+            "fields": {
+                "packets": n,
+                "samples": pcm.len(),
+                "packet_bytes": bytes.len(),
+                "saturated_samples": sat,
+                "key_headers": keys.len(),
+            },
+            "file_hash": hash_bytes(bytes),
+            "pcm16_hash": hash_bytes(&pcm_bytes(&pcm)),
+        }))
+    }
+}
+
+#[test]
+fn ds_ima_adpcm_matches_retail_decoder() {
+    run_dir("mobiclip-ds-ima-adpcm", &ImaAdpcm);
+}
+
+// ------------------------------------------------------------------------------------------
+// PCM (codec 4).
+
+struct Pcm;
+
+impl Digest for Pcm {
+    fn digest(&self, bytes: &[u8], _args: &Args) -> Res<Value> {
+        if bytes.is_empty() || !bytes.len().is_multiple_of(PCM_PACKET_SIZE) {
+            return Err(malformed(
+                "packets",
+                "not a whole number of 512-byte packets",
+            ));
+        }
+        let mut pcm = Vec::with_capacity(bytes.len() / 2);
+        let mut frame = [0i16; DS_SAMPLES_PER_PACKET];
+        for p in bytes.as_chunks::<PCM_PACKET_SIZE>().0 {
+            decode_pcm_packet(p, &mut frame).map_err(|e| malformed("decode", e))?;
+            pcm.extend_from_slice(&frame);
+        }
+        let sat = saturated(&pcm);
+        let mut cov = vec!["pcm:s16le".to_string()];
+        if sat > 0 {
+            cov.push("clamp:saturates".into());
+        }
+        Ok(json!({
+            "coverage": sorted(cov),
+            "fields": {
+                "packets": bytes.len() / PCM_PACKET_SIZE,
+                "samples": pcm.len(),
+                "packet_bytes": bytes.len(),
+                "saturated_samples": sat,
+            },
+            "file_hash": hash_bytes(bytes),
+            "pcm16_hash": hash_bytes(&pcm_bytes(&pcm)),
+        }))
+    }
+}
+
+#[test]
+fn ds_pcm_matches_retail_player() {
+    run_dir("mobiclip-ds-pcm", &Pcm);
 }

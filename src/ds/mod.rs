@@ -6,12 +6,16 @@
 //! |----|----------|---------|
 //! | 1 | Standard (`__SxCodec`) | [`crate::v2::StandardAudioDecoder::decode_frame_i16`] (3,124-byte codebook, 128 samples per packet) |
 //! | 2 | FastAudio (`__FaCodec`) | [`FastAudioDecoder`] (fixed 40-byte packets, 256 samples, no codebook) |
-//! | 3 | IMA-ADPCM | not yet |
-//! | 4 | PCM | not yet |
+//! | 3 | IMA-ADPCM | [`ImaAdpcmDecoder`] (128-byte packets, 256 samples, 4-byte key header) |
+//! | 4 | PCM | [`decode_pcm_packet`] (512-byte packets, 256 samples) |
 //!
 //! Every decoder here produces signed 16-bit samples for one track. It matches the output of
 //! the decoders in retail DS games byte for byte (see the crate's corpus tests).
 
 pub mod audio;
 
-pub use audio::{AudioCodec, FastAudioDecoder, DS_SAMPLES_PER_PACKET, FAST_AUDIO_PACKET_SIZE};
+pub use audio::{
+    decode_pcm_packet, AudioCodec, FastAudioDecoder, ImaAdpcmDecoder, DS_IMA_INDEX_TABLE,
+    DS_IMA_STEP_TABLE, DS_SAMPLES_PER_PACKET, FAST_AUDIO_PACKET_SIZE, IMA_ADPCM_KEY_HEADER_SIZE,
+    IMA_ADPCM_PACKET_SIZE, PCM_PACKET_SIZE,
+};

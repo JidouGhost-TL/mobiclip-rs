@@ -20,6 +20,10 @@
 //!   (`__SxCodec`) 8-pole LPC decoder ([`v2::StandardAudioDecoder`], producing
 //!   either 128 native 16-bit PCM samples for DS `VX`/`MODS` codec 1 or 512
 //!   4×-upsampled 8-bit GBA DirectSound samples).
+//! - **Nintendo DS audio (`ds`)**: the other `MODS` / `VXDS` audio codecs, each producing
+//!   256 `i16` samples per packet: FastAudio (`__FaCodec`, codec 2,
+//!   [`ds::FastAudioDecoder`]), IMA-ADPCM (codec 3, [`ds::ImaAdpcmDecoder`]) and PCM
+//!   (codec 4, [`ds::decode_pcm_packet`]).
 //! - **Golden tested**: decoded output is verified byte-for-byte
 //!   (`assert_eq!`, zero tolerance) against the real ARM7TDMI decoder
 //!   routines executed in an ARM emulator on clean-room synthetic inputs.

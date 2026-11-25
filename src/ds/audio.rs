@@ -1,6 +1,6 @@
-//! Nintendo DS FastAudio (`__FaCodec`, codec 2).
+//! Nintendo DS FastAudio (`__FaCodec`, codec 2), IMA-ADPCM (codec 3) and PCM (codec 4).
 //!
-//! FastAudio produces **256 signed 16-bit samples per packet** per track.
+//! All three produce **256 signed 16-bit samples per packet** per track.
 //!
 //! ## FastAudio (`__FaCodec`)
 //! FastAudio is a fixed-rate, codebook-less CELP codec. It is distinct from the codebook
@@ -68,10 +68,17 @@ impl AudioCodec {
     }
 }
 
-/// Samples per packet for FastAudio (and the DS IMA-ADPCM and PCM codecs).
+/// Samples per packet for FastAudio, IMA-ADPCM and PCM.
 pub const DS_SAMPLES_PER_PACKET: usize = 256;
 /// FastAudio packet size in bytes (fixed).
 pub const FAST_AUDIO_PACKET_SIZE: usize = 40;
+/// IMA-ADPCM packet payload size in bytes (two 4-bit codes per byte, low nibble first).
+pub const IMA_ADPCM_PACKET_SIZE: usize = 128;
+/// Size of the IMA-ADPCM key header (`u8` step index, pad byte, `i16` predictor). It precedes
+/// each track's first packet of a key frame.
+pub const IMA_ADPCM_KEY_HEADER_SIZE: usize = 4;
+/// PCM packet size in bytes (256 little-endian `i16`).
+pub const PCM_PACKET_SIZE: usize = 512;
 
 // ------------------------------------------------------------------------------------------
 // FastAudio tables (Q15 reflection-coefficient quantiser levels and per-gain pulse levels).
@@ -295,6 +302,140 @@ impl FastAudioDecoder {
     }
 }
 
+// ------------------------------------------------------------------------------------------
+// IMA-ADPCM (codec 3)
+
+/// IMA-ADPCM step sizes used by the DS Mobiclip player (the standard 89-entry IMA table).
+pub const DS_IMA_STEP_TABLE: [i16; 89] = [
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66,
+    73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449,
+    494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272,
+    2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493,
+    10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767,
+];
+
+/// IMA-ADPCM step-index adjustment, indexed by the low 3 bits of a code.
+pub const DS_IMA_INDEX_TABLE: [i8; 8] = [-1, -1, -1, -1, 2, 4, 6, 8];
+
+/// Streaming DS IMA-ADPCM (codec 3) decoder for one track.
+///
+/// Key frames reload the predictor and step index from a 4-byte header
+/// ([`Self::set_key_header`]) before the track's first packet. Between headers the state
+/// carries over. The predictor saturates to `i16` and the step index to `0..=88`.
+#[derive(Debug, Clone, Default)]
+pub struct ImaAdpcmDecoder {
+    predictor: i32,
+    index: i32,
+}
+
+impl ImaAdpcmDecoder {
+    /// A decoder with predictor and step index zeroed (a freshly opened movie).
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            predictor: 0,
+            index: 0,
+        }
+    }
+
+    /// Current predictor (the last decoded sample).
+    #[must_use]
+    pub const fn predictor(&self) -> i32 {
+        self.predictor
+    }
+
+    /// Current step index.
+    #[must_use]
+    pub const fn step_index(&self) -> i32 {
+        self.index
+    }
+
+    /// Load a key-frame header: `u8` step index, a pad byte, then the `i16` predictor.
+    ///
+    /// Returns [`IMA_ADPCM_KEY_HEADER_SIZE`].
+    pub fn set_key_header(&mut self, header: &[u8]) -> Result<usize> {
+        let h = header
+            .get(..IMA_ADPCM_KEY_HEADER_SIZE)
+            .ok_or(Error::UnexpectedEof)?;
+        if h[0] as usize >= DS_IMA_STEP_TABLE.len() {
+            return Err(Error::CorruptedData("IMA-ADPCM key header step index > 88"));
+        }
+        self.index = h[0] as i32;
+        self.predictor = i16::from_le_bytes([h[2], h[3]]) as i32;
+        Ok(IMA_ADPCM_KEY_HEADER_SIZE)
+    }
+
+    #[inline(always)]
+    fn step(&mut self, code: u8) -> i16 {
+        let step = DS_IMA_STEP_TABLE[self.index as usize] as i32;
+        self.index = (self.index + DS_IMA_INDEX_TABLE[(code & 7) as usize] as i32).clamp(0, 88);
+        let mut diff = step >> 3;
+        if code & 4 != 0 {
+            diff += step;
+        }
+        if code & 2 != 0 {
+            diff += step >> 1;
+        }
+        if code & 1 != 0 {
+            diff += step >> 2;
+        }
+        if code & 8 != 0 {
+            diff = -diff;
+        }
+        self.predictor = (self.predictor + diff).clamp(i16::MIN as i32, i16::MAX as i32);
+        self.predictor as i16
+    }
+
+    /// Decode one 128-byte packet (no header) into 256 samples, low nibble first.
+    ///
+    /// Returns the number of bytes consumed (always [`IMA_ADPCM_PACKET_SIZE`]).
+    pub fn decode_packet(
+        &mut self,
+        packet: &[u8],
+        out: &mut [i16; DS_SAMPLES_PER_PACKET],
+    ) -> Result<usize> {
+        let p = packet
+            .get(..IMA_ADPCM_PACKET_SIZE)
+            .ok_or(Error::UnexpectedEof)?;
+        let (pairs, _) = out.as_chunks_mut::<2>();
+        for (&b, pair) in p.iter().zip(pairs.iter_mut()) {
+            pair[0] = self.step(b & 0x0F);
+            pair[1] = self.step(b >> 4);
+        }
+        Ok(IMA_ADPCM_PACKET_SIZE)
+    }
+
+    /// Decode one packet as stored in a key frame or not: with `key_header`, the 4-byte
+    /// header is read first. Returns the bytes consumed (132 or 128).
+    pub fn decode_packet_with_header(
+        &mut self,
+        data: &[u8],
+        key_header: bool,
+        out: &mut [i16; DS_SAMPLES_PER_PACKET],
+    ) -> Result<usize> {
+        let mut used = 0;
+        if key_header {
+            used = self.set_key_header(data)?;
+        }
+        Ok(used + self.decode_packet(&data[used..], out)?)
+    }
+}
+
+// ------------------------------------------------------------------------------------------
+// PCM (codec 4)
+
+/// Decode one PCM (codec 4) packet: 256 little-endian `i16` samples, copied unchanged.
+///
+/// Returns the number of bytes consumed (always [`PCM_PACKET_SIZE`]).
+pub fn decode_pcm_packet(packet: &[u8], out: &mut [i16; DS_SAMPLES_PER_PACKET]) -> Result<usize> {
+    let p = packet.get(..PCM_PACKET_SIZE).ok_or(Error::UnexpectedEof)?;
+    let (pairs, _) = p.as_chunks::<2>();
+    for (b, dst) in pairs.iter().zip(out.iter_mut()) {
+        *dst = i16::from_le_bytes(*b);
+    }
+    Ok(PCM_PACKET_SIZE)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -315,5 +456,32 @@ mod tests {
         let mut out = [0i16; DS_SAMPLES_PER_PACKET];
         assert_eq!(d.decode_packet(&[0u8; 40], &mut out).unwrap(), 40);
         assert!(d.decode_packet(&[0u8; 39], &mut out).is_err());
+    }
+
+    #[test]
+    fn ima_header_and_nibble_order() {
+        let mut d = ImaAdpcmDecoder::new();
+        let mut data = [0u8; 132];
+        data[0] = 10; // step index
+        data[2..4].copy_from_slice(&1000i16.to_le_bytes());
+        data[4] = 0x84; // low nibble 4 (+step), high nibble 8 (-step/8)
+        let mut out = [0i16; DS_SAMPLES_PER_PACKET];
+        assert_eq!(
+            d.decode_packet_with_header(&data, true, &mut out).unwrap(),
+            132
+        );
+        // step 19 (index 10): +19 + 19/8 = +21; index -> 12 (step 23): -(23>>3) = -2.
+        assert_eq!(&out[..2], &[1021, 1019]);
+        assert!(d.set_key_header(&[89, 0, 0, 0]).is_err());
+    }
+
+    #[test]
+    fn pcm_is_a_little_endian_copy() {
+        let mut p = [0u8; PCM_PACKET_SIZE];
+        p[0..2].copy_from_slice(&(-2i16).to_le_bytes());
+        p[510..512].copy_from_slice(&0x1234i16.to_le_bytes());
+        let mut out = [0i16; DS_SAMPLES_PER_PACKET];
+        assert_eq!(decode_pcm_packet(&p, &mut out).unwrap(), 512);
+        assert_eq!((out[0], out[255]), (-2, 0x1234));
     }
 }
