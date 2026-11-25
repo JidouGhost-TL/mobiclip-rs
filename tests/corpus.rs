@@ -87,20 +87,23 @@ fn sorted(mut atoms: Vec<String>) -> Vec<String> {
 // ------------------------------------------------------------------------------------------
 // Standard (`__SxCodec`, codec 1) through `decode_frame_i16`.
 
-struct StandardAudio;
+/// Standard packets of one track: the libMobiclip (`MODS`) build of the retail decoder and
+/// the libVX (`VXDS`, `SxUnpack`) build share this view. The key names the companion
+/// directory.
+struct StandardAudio(&'static str);
 
 impl Digest for StandardAudio {
     fn digest(&self, bytes: &[u8], args: &Args) -> Res<Value> {
-        const KEY: &str = "mobiclip-ds-standard-audio";
+        let key = self.0;
         let cb_name = args
             .str("codebook")
             .ok_or_else(|| malformed("args", "missing codebook"))?;
-        let cb_bytes = companion(KEY, cb_name)?;
+        let cb_bytes = companion(key, cb_name)?;
         let cb = StandardAudioCodebook::parse(&cb_bytes).map_err(|e| malformed("codebook", e))?;
         let mut dec = StandardAudioDecoder::new(cb);
         let mut pcm = Vec::new();
         let mut frame = [0i16; STANDARD_AUDIO_INTERNAL_SAMPLES];
-        let (mut modes, mut key, mut unvoiced, mut pitched) = ([0u64; 4], 0u64, 0u64, 0u64);
+        let (mut modes, mut keys, mut unvoiced, mut pitched) = ([0u64; 4], 0u64, 0u64, 0u64);
         let mut pos = 0usize;
         while pos < bytes.len() {
             let w = |o: usize| -> Res<u16> {
@@ -113,7 +116,7 @@ impl Digest for StandardAudio {
             let mode = ((w1 >> 12) & 3) as usize;
             modes[mode] += 1;
             match w0 >> 9 {
-                0x7F => key += 1,
+                0x7F => keys += 1,
                 0x7E => unvoiced += 1,
                 _ => pitched += 1,
             }
@@ -126,13 +129,13 @@ impl Digest for StandardAudio {
             pcm.extend_from_slice(&frame);
             pos += used;
         }
-        check_expected(KEY, args, STANDARD_AUDIO_INTERNAL_SAMPLES, &pcm)?;
+        check_expected(key, args, STANDARD_AUDIO_INTERNAL_SAMPLES, &pcm)?;
         let sat = saturated(&pcm);
         let mut cov: Vec<String> = (0..4)
             .filter(|&m| modes[m] > 0)
             .map(|m| format!("mode:{m}"))
             .collect();
-        for (name, n) in [("key", key), ("unvoiced", unvoiced), ("pitched", pitched)] {
+        for (name, n) in [("key", keys), ("unvoiced", unvoiced), ("pitched", pitched)] {
             if n > 0 {
                 cov.push(format!("pitch:{name}"));
             }
@@ -140,7 +143,7 @@ impl Digest for StandardAudio {
         if sat > 0 {
             cov.push("clamp:saturates".into());
         }
-        if key > 1 {
+        if keys > 1 {
             cov.push("reset:in-stream".into());
         }
         if bytes.len() >= 2 && (u16::from_le_bytes([bytes[0], bytes[1]]) >> 9) != 0x7F {
@@ -153,7 +156,7 @@ impl Digest for StandardAudio {
                 "samples": pcm.len(),
                 "packet_bytes": bytes.len(),
                 "modes": modes,
-                "pitch": {"key": key, "unvoiced": unvoiced, "pitched": pitched},
+                "pitch": {"key": keys, "unvoiced": unvoiced, "pitched": pitched},
                 "saturated_samples": sat,
             },
             "file_hash": hash_bytes(bytes),
@@ -165,7 +168,20 @@ impl Digest for StandardAudio {
 
 #[test]
 fn ds_standard_audio_matches_retail_decoder() {
-    run_dir("mobiclip-ds-standard-audio", &StandardAudio);
+    run_dir(
+        "mobiclip-ds-standard-audio",
+        &StandardAudio("mobiclip-ds-standard-audio"),
+    );
+}
+
+/// libVX (`VXDS`) movies: the same codec through `SxUnpack`, the libVX build, which writes
+/// its output contiguously and has no stride field.
+#[test]
+fn ds_vx_standard_audio_matches_retail_decoder() {
+    run_dir(
+        "mobiclip-ds-vx-standard-audio",
+        &StandardAudio("mobiclip-ds-vx-standard-audio"),
+    );
 }
 
 // ------------------------------------------------------------------------------------------

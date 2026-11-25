@@ -196,7 +196,9 @@ impl StandardAudioCodebook {
 /// That DS path is proven byte-exact against the Standard decoder in retail DS games
 /// (ARM946 machine code shared by every libMobiclip 1.0RC2..1.2.2 build): 54,192 packets
 /// (6,936,576 samples) from 10 retail tracks, covering all four modes, pitched, unvoiced and
-/// key packets, and saturation (corpus key `mobiclip-ds-standard-audio`).
+/// key packets, and saturation (corpus key `mobiclip-ds-standard-audio`). It is also proven
+/// against the libVX build (`SxUnpack`, `VXDS` movies): 272,282 packets (34,852,096 samples)
+/// from 10 retail tracks (corpus key `mobiclip-ds-vx-standard-audio`).
 #[derive(Debug, Clone)]
 pub struct StandardAudioDecoder {
     codebook: StandardAudioCodebook,
