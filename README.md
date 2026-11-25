@@ -47,6 +47,7 @@ This crate implements the **ActImagine Mobiclip GBA v1** codec found in 35 retai
 ### Nintendo DS audio (`MODS` / `VXDS`)
 
 - **Standard (codec 1, `__SxCodec`)**: `v2::StandardAudioDecoder::decode_frame_i16` produces the 128 native `i16` samples per packet. Each is saturated to `[-32768, 32767]` with no scaling, byte-exact against the retail DS decoder (54,192 packets from 10 retail tracks, all four modes).
+- **FastAudio (codec 2, `__FaCodec`)**: `ds::FastAudioDecoder` handles the fixed 40-byte, codebook-less packets, at 256 `i16` samples each. Eight scalar-quantised reflection coefficients drive an 8-stage Q15 lattice synthesis. The excitation is four 64-sample subframes of 21 gain-scaled 3-bit pulses, followed by first-order de-emphasis and `2·y` saturation. Byte-exact against the retail decoder: 30,755 packets from 10 retail tracks, 7 movies, libMobiclip 1.0RC2..1.2.1. This is a different codec from Standard, which older versions of this crate called "FastAudio".
 
 ## Quickstart
 

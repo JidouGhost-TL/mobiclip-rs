@@ -14,6 +14,7 @@
 //! these tests through `tools/run-corpus-safe.sh`.
 
 use formatkit_corpus_test::{corpus_root, hash_bytes, run_dir, Args, Digest};
+use mobiclip::ds::{FastAudioDecoder, DS_SAMPLES_PER_PACKET, FAST_AUDIO_PACKET_SIZE};
 use mobiclip::v2::{
     standard_audio_packet_size, StandardAudioCodebook, StandardAudioDecoder,
     STANDARD_AUDIO_INTERNAL_SAMPLES,
@@ -162,4 +163,58 @@ impl Digest for StandardAudio {
 #[test]
 fn ds_standard_audio_matches_retail_decoder() {
     run_dir("mobiclip-ds-standard-audio", &StandardAudio);
+}
+
+// ------------------------------------------------------------------------------------------
+// FastAudio (`__FaCodec`, codec 2).
+
+struct FastAudio;
+
+impl Digest for FastAudio {
+    fn digest(&self, bytes: &[u8], args: &Args) -> Res<Value> {
+        if bytes.is_empty() || !bytes.len().is_multiple_of(FAST_AUDIO_PACKET_SIZE) {
+            return Err(malformed(
+                "packets",
+                "not a whole number of 40-byte packets",
+            ));
+        }
+        let mut dec = FastAudioDecoder::new();
+        let mut pcm = Vec::with_capacity(bytes.len() / FAST_AUDIO_PACKET_SIZE * 256);
+        let mut frame = [0i16; DS_SAMPLES_PER_PACKET];
+        let mut phases = [false; 4];
+        for p in bytes.as_chunks::<FAST_AUDIO_PACKET_SIZE>().0 {
+            let b = u32::from_le_bytes([p[4], p[5], p[6], p[7]]);
+            for sf in 0..4 {
+                phases[((b >> (2 * sf)) & 3) as usize] = true;
+            }
+            dec.decode_packet(p, &mut frame)
+                .map_err(|e| malformed("decode", e))?;
+            pcm.extend_from_slice(&frame);
+        }
+        check_expected("mobiclip-ds-fastaudio", args, DS_SAMPLES_PER_PACKET, &pcm)?;
+        let sat = saturated(&pcm);
+        let mut cov: Vec<String> = (0..4)
+            .filter(|&p| phases[p])
+            .map(|p| format!("phase:{p}"))
+            .collect();
+        if sat > 0 {
+            cov.push("clamp:saturates".into());
+        }
+        Ok(json!({
+            "coverage": sorted(cov),
+            "fields": {
+                "packets": bytes.len() / FAST_AUDIO_PACKET_SIZE,
+                "samples": pcm.len(),
+                "packet_bytes": bytes.len(),
+                "saturated_samples": sat,
+            },
+            "file_hash": hash_bytes(bytes),
+            "pcm16_hash": hash_bytes(&pcm_bytes(&pcm)),
+        }))
+    }
+}
+
+#[test]
+fn ds_fastaudio_matches_retail_decoder() {
+    run_dir("mobiclip-ds-fastaudio", &FastAudio);
 }

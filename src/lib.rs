@@ -48,6 +48,7 @@ extern crate alloc;
 
 pub mod audio;
 pub mod container;
+pub mod ds;
 pub mod error;
 pub mod v2;
 pub mod version;
