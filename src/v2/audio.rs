@@ -193,6 +193,10 @@ impl StandardAudioCodebook {
 /// Reproduces the ARM7TDMI decoder math bit-for-bit (0-tolerance verified
 /// against unmodified retail GBA Video ARM7TDMI machine code) and decodes
 /// Nintendo DS `VX` / `MODS` codec-1 packets via [`Self::decode_frame_i16`].
+/// That DS path is proven byte-exact against the Standard decoder in retail DS games
+/// (ARM946 machine code shared by every libMobiclip 1.0RC2..1.2.2 build): 54,192 packets
+/// (6,936,576 samples) from 10 retail tracks, covering all four modes, pitched, unvoiced and
+/// key packets, and saturation (corpus key `mobiclip-ds-standard-audio`).
 #[derive(Debug, Clone)]
 pub struct StandardAudioDecoder {
     codebook: StandardAudioCodebook,
@@ -472,10 +476,12 @@ impl StandardAudioDecoder {
     /// Decode one compressed Standard Audio (`__SxCodec`) packet from the start
     /// of `packet` into `out` (**128 native signed 16-bit PCM samples**).
     ///
-    /// This outputs the internal 128-sample LPC synthesis buffer directly
-    /// (clamped to `i16`), without GBA's 4× linear upsampling or 8-bit
-    /// DirectSound noise shaper. This is the native output format used by
-    /// Nintendo DS Mobiclip (`VXDS` / `MODS` codec 1).
+    /// This outputs the internal 128-sample LPC synthesis buffer directly, without GBA's
+    /// 4× linear upsampling or 8-bit DirectSound noise shaper. Each sample is saturated
+    /// to `[-32768, 32767]`, with no scaling and no rounding. The retail DS decoder's output
+    /// stage does exactly this (`cmp`/`movgt 0x7fff`, `cmp`/`movlt 0xffff8000`, `strh`), and
+    /// this method matches retail Nintendo DS Mobiclip (`VXDS` / `MODS` codec 1) output byte
+    /// for byte.
     ///
     /// Returns the number of compressed input bytes consumed (`10`, `12`, `14`,
     /// or `20`).

@@ -1,0 +1,165 @@
+//! Golden-corpus tests over real Nintendo DS Mobiclip audio.
+//!
+//! Each key holds track streams taken from retail DS movies. A sample is one track's
+//! packets, concatenated exactly as the player feeds them. Its golden is the output of the
+//! retail game's own decoder: ARM946 machine code run in an emulator by the ds-research
+//! harness, cross-checked across several retail builds. The digest decodes the packets
+//! with this crate and records the per-stream fields, the coverage atoms and the SHA-256 of
+//! the decoded little-endian `i16` samples. A decoded sample that differs from the
+//! `expected_pcm16` companion is reported with its position.
+//!
+//! The samples and goldens live only in the external corpus (`FORMATKIT_CORPUS_DIR`), never
+//! in this repository. With the variable unset, every test here skips. Set
+//! `FORMATKIT_CORPUS_REQUIRED=1` to make a missing corpus or an empty key a failure. Run
+//! these tests through `tools/run-corpus-safe.sh`.
+
+use formatkit_corpus_test::{corpus_root, hash_bytes, run_dir, Args, Digest};
+use mobiclip::v2::{
+    standard_audio_packet_size, StandardAudioCodebook, StandardAudioDecoder,
+    STANDARD_AUDIO_INTERNAL_SAMPLES,
+};
+use serde_json::{json, Value};
+
+type Res<T> = formatkit_core::Result<T>;
+
+fn malformed(what: &str, e: impl std::fmt::Display) -> formatkit_core::Error {
+    formatkit_core::Error::Malformed(format!("{what}: {e}"))
+}
+
+fn companion(key: &str, name: &str) -> Res<Vec<u8>> {
+    let path = corpus_root(&format!("{key} companion"))
+        .ok_or_else(|| malformed("corpus", "no corpus configured"))?
+        .join(key)
+        .join(name);
+    std::fs::read(&path).map_err(|e| malformed(name, e))
+}
+
+fn pcm_bytes(samples: &[i16]) -> Vec<u8> {
+    samples.iter().flat_map(|s| s.to_le_bytes()).collect()
+}
+
+fn saturated(samples: &[i16]) -> usize {
+    samples
+        .iter()
+        .filter(|&&s| s == i16::MAX || s == i16::MIN)
+        .count()
+}
+
+/// Compare the decode with the `expected_pcm16` companion, when the sample has one, so a
+/// mismatch names its first differing sample instead of only failing the hash.
+fn check_expected(key: &str, args: &Args, per_packet: usize, got: &[i16]) -> Res<()> {
+    let Some(name) = args.str("expected_pcm16") else {
+        return Ok(());
+    };
+    let want = companion(key, name)?;
+    let (pairs, _) = want.as_chunks::<2>();
+    let want: Vec<i16> = pairs.iter().map(|b| i16::from_le_bytes(*b)).collect();
+    if let Some(i) = (0..got.len().min(want.len())).find(|&i| got[i] != want[i]) {
+        return Err(malformed(
+            "decode",
+            format!(
+                "sample {i} (packet {}, +{}) = {}, retail decoder gave {}",
+                i / per_packet,
+                i % per_packet,
+                got[i],
+                want[i]
+            ),
+        ));
+    }
+    if got.len() != want.len() {
+        return Err(malformed(
+            "decode",
+            format!("{} samples, retail decoder gave {}", got.len(), want.len()),
+        ));
+    }
+    Ok(())
+}
+
+fn sorted(mut atoms: Vec<String>) -> Vec<String> {
+    atoms.sort();
+    atoms
+}
+
+// ------------------------------------------------------------------------------------------
+// Standard (`__SxCodec`, codec 1) through `decode_frame_i16`.
+
+struct StandardAudio;
+
+impl Digest for StandardAudio {
+    fn digest(&self, bytes: &[u8], args: &Args) -> Res<Value> {
+        const KEY: &str = "mobiclip-ds-standard-audio";
+        let cb_name = args
+            .str("codebook")
+            .ok_or_else(|| malformed("args", "missing codebook"))?;
+        let cb_bytes = companion(KEY, cb_name)?;
+        let cb = StandardAudioCodebook::parse(&cb_bytes).map_err(|e| malformed("codebook", e))?;
+        let mut dec = StandardAudioDecoder::new(cb);
+        let mut pcm = Vec::new();
+        let mut frame = [0i16; STANDARD_AUDIO_INTERNAL_SAMPLES];
+        let (mut modes, mut key, mut unvoiced, mut pitched) = ([0u64; 4], 0u64, 0u64, 0u64);
+        let mut pos = 0usize;
+        while pos < bytes.len() {
+            let w = |o: usize| -> Res<u16> {
+                bytes
+                    .get(pos + o..pos + o + 2)
+                    .map(|b| u16::from_le_bytes([b[0], b[1]]))
+                    .ok_or_else(|| malformed("packets", "truncated packet"))
+            };
+            let (w0, w1) = (w(0)?, w(2)?);
+            let mode = ((w1 >> 12) & 3) as usize;
+            modes[mode] += 1;
+            match w0 >> 9 {
+                0x7F => key += 1,
+                0x7E => unvoiced += 1,
+                _ => pitched += 1,
+            }
+            let used = dec
+                .decode_frame_i16(&bytes[pos..], &mut frame)
+                .map_err(|e| malformed("decode", e))?;
+            if used != standard_audio_packet_size(mode as u8) {
+                return Err(malformed("decode", "packet size disagrees with its mode"));
+            }
+            pcm.extend_from_slice(&frame);
+            pos += used;
+        }
+        check_expected(KEY, args, STANDARD_AUDIO_INTERNAL_SAMPLES, &pcm)?;
+        let sat = saturated(&pcm);
+        let mut cov: Vec<String> = (0..4)
+            .filter(|&m| modes[m] > 0)
+            .map(|m| format!("mode:{m}"))
+            .collect();
+        for (name, n) in [("key", key), ("unvoiced", unvoiced), ("pitched", pitched)] {
+            if n > 0 {
+                cov.push(format!("pitch:{name}"));
+            }
+        }
+        if sat > 0 {
+            cov.push("clamp:saturates".into());
+        }
+        if key > 1 {
+            cov.push("reset:in-stream".into());
+        }
+        if bytes.len() >= 2 && (u16::from_le_bytes([bytes[0], bytes[1]]) >> 9) != 0x7F {
+            cov.push("start:not-key".into());
+        }
+        Ok(json!({
+            "coverage": sorted(cov),
+            "fields": {
+                "packets": modes.iter().sum::<u64>(),
+                "samples": pcm.len(),
+                "packet_bytes": bytes.len(),
+                "modes": modes,
+                "pitch": {"key": key, "unvoiced": unvoiced, "pitched": pitched},
+                "saturated_samples": sat,
+            },
+            "file_hash": hash_bytes(bytes),
+            "codebook_hash": hash_bytes(&cb_bytes),
+            "pcm16_hash": hash_bytes(&pcm_bytes(&pcm)),
+        }))
+    }
+}
+
+#[test]
+fn ds_standard_audio_matches_retail_decoder() {
+    run_dir("mobiclip-ds-standard-audio", &StandardAudio);
+}

@@ -44,6 +44,10 @@ This crate implements the **ActImagine Mobiclip GBA v1** codec found in 35 retai
 - **Majesco `SFCD` Archive (`SfcdArchive`, `SfcdEntry`)**: zero-allocation directory parser for late Majesco GBA Video `*.mmstr` / `main.bin` archives.
 - **ActImagine FastAudio (`FastAudioCodebook`, `FastAudioDecoder`)**: bit-exact 8-pole Q14 all-pole LPC/CELP decoder with 3-stage reflection-coefficient VQ, Levinson-Durbin step-up, 4-subframe LPC interpolation, sparse 2/3-bit pulse excitation (10/12/14/20-byte packets), 4× linear upsampling, and 2nd-order error-diffusion noise shaping to 512 signed 8-bit DirectSound PCM samples per packet.
 
+### Nintendo DS audio (`MODS` / `VXDS`)
+
+- **Standard (codec 1, `__SxCodec`)**: `v2::StandardAudioDecoder::decode_frame_i16` produces the 128 native `i16` samples per packet. Each is saturated to `[-32768, 32767]` with no scaling, byte-exact against the retail DS decoder (54,192 packets from 10 retail tracks, all four modes).
+
 ## Quickstart
 
 ```rust
@@ -75,6 +79,12 @@ fn decode_first_v2_audio_frame(rom: &[u8], offset: usize) -> mobiclip::Result<[i
 ## Architecture & Golden Tests
 
 Execute the **real unmodified ARM7TDMI audio & video decoder routines** from retail Mobiclip v1 and v2 ROMs inside an ARM emulator (Unicorn) on **clean-room synthetic deterministic audio & video frames** (no copyrighted audio or video frames are committed!). Verify EVERY audio byte (v1 ADPCM + v2 FastAudio across all 4 excitation modes, unvoiced, pitched, and clamping sequences) AND EVERY decoded BGR555 video pixel (I-frame, P-frame with all partition/MV/residual/solid/literal opcodes, and Type-2 deblock post-filter) across **52 ARM7TDMI golden files** with **strict `assert_eq!` (0 tolerance)** in `tests/golden_tests.rs`.
+
+The Nintendo DS decoders are checked against **real retail streams**. A ds-research harness runs the decoder machine code of retail DS games (ARM946) on their own movies, cross-checks each stream across several retail builds, and stores the streams with the retail output in an **external golden corpus**. Nothing from that corpus is in this repository. `tests/corpus.rs` digests each key through [`formatkit-corpus-test`](https://crates.io/crates/formatkit-corpus-test) (a dev-dependency only). It skips unless `FORMATKIT_CORPUS_DIR` is set, and with `FORMATKIT_CORPUS_REQUIRED=1` a missing corpus fails. Run it through the bounded runner:
+
+```sh
+FORMATKIT_CORPUS_DIR=/path/to/corpus FORMATKIT_CORPUS_REQUIRED=1 tools/run-corpus-safe.sh --release --test corpus
+```
 
 ## Benchmarks
 

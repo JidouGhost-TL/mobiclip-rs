@@ -18,6 +18,9 @@ std = ["alloc"]
 alloc = []
 
 [dev-dependencies]
+formatkit-core = "=0.1.13"
+formatkit-corpus-test = "=0.1.13"
+serde_json = "1"
 
 [[bench]]
 name = "bench_mobiclip"

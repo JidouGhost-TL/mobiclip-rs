@@ -23,6 +23,9 @@
 //! - **Golden tested**: decoded output is verified byte-for-byte
 //!   (`assert_eq!`, zero tolerance) against the real ARM7TDMI decoder
 //!   routines executed in an ARM emulator on clean-room synthetic inputs.
+//!   The Nintendo DS paths are also checked against the output of retail DS decoders
+//!   on real streams. Those goldens live in an external corpus (`tests/corpus.rs`,
+//!   skipped unless `FORMATKIT_CORPUS_DIR` is set).
 //!
 //! ## Quickstart
 //! ```rust
