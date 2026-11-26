@@ -51,6 +51,11 @@ This crate implements the **ActImagine Mobiclip GBA v1** codec found in 35 retai
 - **IMA-ADPCM (codec 3)**: `ds::ImaAdpcmDecoder` takes 128-byte packets of 256 samples, low nibble first, using the standard 89-step IMA table. The predictor saturates to `i16` and the step index to `0..=88`. On key frames each track's first packet carries a 4-byte header (`u8` step index, pad byte, `i16` predictor). Byte-exact against the retail player's decoder: 18 tracks, 4,743,936 samples, including a 14-track movie.
 - **PCM (codec 4)**: `ds::decode_pcm_packet` copies 512-byte packets of 256 little-endian `i16` samples. Checked against 4 retail tracks.
 
+### Nintendo DS video and containers
+
+- **Containers (`ds::VxdsMovie`, `ds::ModsMovie`)**: header, frame walk, key-frame index and Standard-audio codebooks for libVX `VXDS` and libMobiclip `MODS` movies. Neither container stores where a frame's video ends, so `ds::split_vxds_audio` cuts a `VXDS` frame's audio packets out after the video decoder has reported the video length.
+- **libVX video (`ds::VxdsVideoDecoder`)**: the GBA `VXGB` bitstream with the DS block-code and coded-block-pattern tables and 32-bit motion vectors, frames up to 256x192. `write_i420` gives the codec's own YUV 4:2:0 planes without colour conversion, and `ds::y4m_header` frames them as YUV4MPEG2 (`examples/ds_vx_y4m.rs`). Frame-exact against the retail `VxUnpack`: all 325 distinct `VXDS` movies of 69 retail titles, 290,488 frames; every one of the 1,798 libVX demo frames consumes exactly the bit length the encoder stored for it (`examples/ds_vx_bitgate.rs`).
+
 ## Quickstart
 
 ```rust

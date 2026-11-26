@@ -28,6 +28,52 @@ const CHROMA_NZ_BASE: usize = 0x22;
 const MV_BUF_SIZE: usize = 0x318;
 const MV_BASE: usize = 0x4C;
 
+/// DS VX coded-block-pattern code -> pattern (bits 0..3 luma 4x4 blocks, bit 4 chroma).
+const DS_CBP_TABLE: [u8; 32] = [
+    0, 8, 4, 2, 1, 31, 15, 10, 5, 12, 3, 16, 14, 13, 11, 7, 9, 6, 30, 27, 26, 29, 23, 21, 24, 18,
+    17, 28, 20, 19, 22, 25,
+];
+
+/// DS VX block code (the Exp-Golomb value) -> (GBA-numbered block mode, residual follows).
+const DS_BLOCK_CODES: [(u8, bool); 24] = [
+    (2, false),
+    (0, false),
+    (1, false),
+    (5, false),
+    (3, false),
+    (9, false),
+    (11, false),
+    (4, false),
+    (2, true),
+    (8, false),
+    (5, true),
+    (6, false),
+    (0, true),
+    (1, true),
+    (10, false),
+    (7, false),
+    (3, true),
+    (9, true),
+    (11, true),
+    (7, true),
+    (8, true),
+    (10, true),
+    (6, true),
+    (4, true),
+];
+
+/// Stateful ActImagine Mobiclip GBA v2 (`VXGB`) video decoder: [`VxVideoCore`] sized for
+/// `256 × 160` frames (the GBA screen).
+pub type VxgbVideoDecoder = VxVideoCore<
+    VXGB_Y_PLANE_SIZE,
+    VXGB_UV_PLANE_SIZE,
+    LUMA_NZ_SIZE,
+    CHROMA_NZ_SIZE,
+    MV_BUF_SIZE,
+    160,
+    false,
+>;
+
 #[inline]
 fn clamp_u8(v: i32) -> u8 {
     if v < 0 {
@@ -245,23 +291,33 @@ impl<'a> VxgbBitReader<'a> {
     }
 }
 
-/// Stateful ActImagine Mobiclip GBA v2 (`VXGB`) video decoder.
+/// Generic core of the VX-family video decoder (GBA `VXGB` and DS `VXDS` share the bitstream),
+/// sized by its const parameters: Y / interleaved-UV plane bytes, the neighbour context grids and
+/// the maximum frame height. Use [`VxgbVideoDecoder`] or [`crate::ds::VxdsVideoDecoder`].
 ///
 /// Holds the 4-framebuffer YUV420 ring (`4 × 60 KiB`) and macroblock neighbor
 /// context grids (`luma_nz`, `chroma_nz`, `mv_buf`). Completely `no_std`
 /// compatible with zero heap allocation; use [`Self::new_boxed`] when `alloc`
 /// is enabled to allocate on the heap.
-pub struct VxgbVideoDecoder {
+pub struct VxVideoCore<
+    const Y: usize,
+    const UV: usize,
+    const LNZ: usize,
+    const CNZ: usize,
+    const MV: usize,
+    const MAXH: u32,
+    const DS: bool,
+> {
     width: u32,
     height: u32,
     q_scales: [i32; 8],
-    fb_y: [[u8; VXGB_Y_PLANE_SIZE]; 4],
-    fb_uv: [[u8; VXGB_UV_PLANE_SIZE]; 4],
+    fb_y: [[u8; Y]; 4],
+    fb_uv: [[u8; UV]; 4],
     ref_idx: usize,
     dst_idx: usize,
-    luma_nz: [u8; LUMA_NZ_SIZE],
-    chroma_nz: [u8; CHROMA_NZ_SIZE],
-    mv_buf: [u8; MV_BUF_SIZE],
+    luma_nz: [u8; LNZ],
+    chroma_nz: [u8; CNZ],
+    mv_buf: [u8; MV],
     y_off: usize,
     uv_off: usize,
     lnz_off: usize,
@@ -269,7 +325,16 @@ pub struct VxgbVideoDecoder {
     mv_off: usize,
 }
 
-impl VxgbVideoDecoder {
+impl<
+        const Y: usize,
+        const UV: usize,
+        const LNZ: usize,
+        const CNZ: usize,
+        const MV: usize,
+        const MAXH: u32,
+        const DS: bool,
+    > VxVideoCore<Y, UV, LNZ, CNZ, MV, MAXH, DS>
+{
     /// Create a new `VXGB` video decoder for the given dimensions and header
     /// `quant_param` (`32` for `MSKE`/`M2SE`, `34` for `MSAE`).
     ///
@@ -278,7 +343,7 @@ impl VxgbVideoDecoder {
     pub fn new(width: u32, height: u32, quant_param: u32) -> Result<Self> {
         if !(16..=256).contains(&width)
             || !width.is_multiple_of(16)
-            || !(16..=160).contains(&height)
+            || !(16..=MAXH).contains(&height)
             || !height.is_multiple_of(16)
         {
             return Err(Error::InvalidDimensions { width, height });
@@ -288,13 +353,13 @@ impl VxgbVideoDecoder {
             width,
             height,
             q_scales,
-            fb_y: [[0u8; VXGB_Y_PLANE_SIZE]; 4],
-            fb_uv: [[0x80u8; VXGB_UV_PLANE_SIZE]; 4],
+            fb_y: [[0u8; Y]; 4],
+            fb_uv: [[0x80u8; UV]; 4],
             ref_idx: 2,
             dst_idx: 3,
-            luma_nz: [0u8; LUMA_NZ_SIZE],
-            chroma_nz: [0u8; CHROMA_NZ_SIZE],
-            mv_buf: [0u8; MV_BUF_SIZE],
+            luma_nz: [0u8; LNZ],
+            chroma_nz: [0u8; CNZ],
+            mv_buf: [0u8; MV],
             y_off: 0,
             uv_off: 0,
             lnz_off: LUMA_NZ_BASE,
@@ -349,14 +414,44 @@ impl VxgbVideoDecoder {
 
     /// Most recently decoded frame's Y plane (`256`-byte row stride).
     #[must_use]
-    pub fn current_y(&self) -> &[u8; VXGB_Y_PLANE_SIZE] {
+    pub fn current_y(&self) -> &[u8; Y] {
         &self.fb_y[self.ref_idx & 3]
     }
 
     /// Most recently decoded frame's byte-interleaved UV plane (`256`-byte row stride).
     #[must_use]
-    pub fn current_uv(&self) -> &[u8; VXGB_UV_PLANE_SIZE] {
+    pub fn current_uv(&self) -> &[u8; UV] {
         &self.fb_uv[self.ref_idx & 3]
+    }
+
+    /// Byte size of one cropped planar I420 frame (`w*h` luma + two `(w/2)*(h/2)` chroma planes).
+    #[must_use]
+    pub const fn i420_frame_size(&self) -> usize {
+        let (w, h) = (self.width as usize, self.height as usize);
+        w * h + 2 * (w / 2) * (h / 2)
+    }
+
+    /// Write the most recently decoded frame as cropped planar I420 (`Y`, then `Cb`, then `Cr`): the
+    /// decoder's native planes, de-interleaved (even chroma byte `Cb`, odd byte `Cr`), no conversion.
+    pub fn write_i420(&self, out: &mut [u8]) -> Result<()> {
+        let (w, h) = (self.width as usize, self.height as usize);
+        if out.len() < self.i420_frame_size() {
+            return Err(Error::UnexpectedEof);
+        }
+        let (y, uv) = (self.current_y(), self.current_uv());
+        let (cw, ch) = (w / 2, h / 2);
+        for r in 0..h {
+            out[r * w..r * w + w].copy_from_slice(&y[r * VXGB_Y_STRIDE..r * VXGB_Y_STRIDE + w]);
+        }
+        let (u_base, v_base) = (w * h, w * h + cw * ch);
+        for r in 0..ch {
+            let row = &uv[r * VXGB_UV_STRIDE..r * VXGB_UV_STRIDE + w];
+            for c in 0..cw {
+                out[u_base + r * cw + c] = row[2 * c];
+                out[v_base + r * cw + c] = row[2 * c + 1];
+            }
+        }
+        Ok(())
     }
 
     /// Decode the next frame from `br` into the next ring framebuffer slot.
@@ -373,9 +468,9 @@ impl VxgbVideoDecoder {
         for _my in 0..mb_rows {
             for _mx in 0..mb_cols {
                 self.write_mv(self.mv_off, 0);
-                let (lx, ly) = self.unpack_mv(self.mv_off - 2);
-                let (tx, ty) = self.unpack_mv(self.mv_off - 0x24);
-                let (trx, try_) = self.unpack_mv(self.mv_off - 0x22);
+                let (lx, ly) = self.unpack_mv(self.mv_off - Self::MV_W);
+                let (tx, ty) = self.unpack_mv(self.mv_off - 18 * Self::MV_W);
+                let (trx, try_) = self.unpack_mv(self.mv_off - 17 * Self::MV_W);
                 let pred_mx = median3(lx, tx, trx);
                 let pred_my = median3(ly, ty, try_);
 
@@ -385,14 +480,14 @@ impl VxgbVideoDecoder {
                 self.uv_off += 0x10;
                 self.lnz_off += 4;
                 self.cnz_off += 2;
-                self.mv_off += 2;
+                self.mv_off += Self::MV_W;
             }
 
             self.y_off += 0x1000 - mb_cols * 0x10;
             self.uv_off += 0x800 - mb_cols * 0x10;
             self.lnz_off += 0x104 - mb_cols * 4;
             self.cnz_off += 0x42 - mb_cols * 2;
-            self.mv_off += 0x24 - mb_cols * 2;
+            self.mv_off += 18 * Self::MV_W - mb_cols * Self::MV_W;
         }
 
         self.ref_idx = self.ref_idx.wrapping_add(1);
@@ -484,10 +579,22 @@ impl VxgbVideoDecoder {
 
     // --- Internal MV helpers ---
 
+    /// Bytes per motion-vector grid entry: `u16` on GBA, `u32` on DS (taller frames).
+    const MV_W: usize = if DS { 4 } else { 2 };
+
     #[inline]
     fn unpack_mv(&self, off: usize) -> (i32, i32) {
-        let raw = i16::from_le_bytes([self.mv_buf[off], self.mv_buf[off + 1]]);
-        let mut mv_y = (raw >> 8) as i32;
+        let raw = if DS {
+            i32::from_le_bytes([
+                self.mv_buf[off],
+                self.mv_buf[off + 1],
+                self.mv_buf[off + 2],
+                self.mv_buf[off + 3],
+            ])
+        } else {
+            i16::from_le_bytes([self.mv_buf[off], self.mv_buf[off + 1]]) as i32
+        };
+        let mut mv_y = raw >> 8;
         let mv_x = (raw as i8) as i32;
         if mv_x < 0 {
             mv_y += 1;
@@ -496,15 +603,19 @@ impl VxgbVideoDecoder {
     }
 
     #[inline]
-    fn write_mv(&mut self, off: usize, packed: u16) {
+    fn write_mv(&mut self, off: usize, packed: i32) {
         let b = packed.to_le_bytes();
         self.mv_buf[off] = b[0];
         self.mv_buf[off + 1] = b[1];
+        if DS {
+            self.mv_buf[off + 2] = b[2];
+            self.mv_buf[off + 3] = b[3];
+        }
     }
 
     #[inline]
-    fn pack_mv(mv_x: i32, mv_y: i32) -> u16 {
-        (mv_x.wrapping_add(mv_y.wrapping_shl(8))) as u16
+    fn pack_mv(mv_x: i32, mv_y: i32) -> i32 {
+        mv_x.wrapping_add(mv_y.wrapping_shl(8))
     }
 
     #[inline]
@@ -559,9 +670,9 @@ impl VxgbVideoDecoder {
         let sy0 = (self.y_off as isize) + y_delta;
         let suv0 = (self.uv_off as isize) + uv_delta;
         if sy0 < 0
-            || (sy0 as usize) + (h - 1) * VXGB_Y_STRIDE + w > VXGB_Y_PLANE_SIZE
+            || (sy0 as usize) + (h - 1) * VXGB_Y_STRIDE + w > Y
             || suv0 < 0
-            || (suv0 as usize) + (h / 2 - 1) * VXGB_UV_STRIDE + w > VXGB_UV_PLANE_SIZE
+            || (suv0 as usize) + (h / 2 - 1) * VXGB_UV_STRIDE + w > UV
         {
             return Err(Error::CorruptedData("motion vector out of bounds"));
         }
@@ -604,9 +715,9 @@ impl VxgbVideoDecoder {
         let sy0 = (self.y_off as isize) + y_delta;
         let suv0 = (self.uv_off as isize) + uv_delta;
         if sy0 < 0
-            || (sy0 as usize) + (h - 1) * VXGB_Y_STRIDE + w > VXGB_Y_PLANE_SIZE
+            || (sy0 as usize) + (h - 1) * VXGB_Y_STRIDE + w > Y
             || suv0 < 0
-            || (suv0 as usize) + (h / 2 - 1) * VXGB_UV_STRIDE + w > VXGB_UV_PLANE_SIZE
+            || (suv0 as usize) + (h / 2 - 1) * VXGB_UV_STRIDE + w > UV
         {
             return Err(Error::CorruptedData("abs motion vector out of bounds"));
         }
@@ -1177,22 +1288,18 @@ impl VxgbVideoDecoder {
             let mut bx = 0;
             while bx < w {
                 let cbp_idx = br.read_ue()? as usize;
-                if cbp_idx >= CBP_TABLE.len() {
-                    return Err(Error::CorruptedData("invalid cbp index"));
-                }
-                let cbp = CBP_TABLE[cbp_idx];
+                let table = if DS { &DS_CBP_TABLE } else { &CBP_TABLE };
+                let cbp = *table
+                    .get(cbp_idx)
+                    .ok_or(Error::CorruptedData("invalid cbp index"))?;
 
                 let y_base = self.y_off + by * 0x100 + bx;
                 let lnz_base = self.lnz_off + (by / 4) * 0x41 + (bx / 4);
                 let uv_base = self.uv_off + (by / 2) * 0x100 + bx;
                 let cnz_base = self.cnz_off + (by / 8) * 0x21 + (bx / 8);
 
-                const LUMA_SUBS: [(u8, usize, usize, usize); 4] = [
-                    (1, 0, 0, 0),
-                    (2, 0, 4, 1),
-                    (4, 4, 0, 0x41),
-                    (8, 4, 4, 0x42),
-                ];
+                const LUMA_SUBS: [(u8, usize, usize, usize); 4] =
+                    [(1, 0, 0, 0), (2, 0, 4, 1), (4, 4, 0, 0x41), (8, 4, 4, 0x42)];
 
                 for &(bit, dy, dx, dlnz) in &LUMA_SUBS {
                     let l_off = lnz_base + dlnz;
@@ -1215,8 +1322,8 @@ impl VxgbVideoDecoder {
                 }
 
                 if (cbp & 0x10) != 0 {
-                    let nc = (self.chroma_nz[cnz_base - 1] + self.chroma_nz[cnz_base - 0x21] + 1)
-                        >> 1;
+                    let nc =
+                        (self.chroma_nz[cnz_base - 1] + self.chroma_nz[cnz_base - 0x21] + 1) >> 1;
                     let nz_u = decode_cavlc_4x4(br, nc, &mut coeffs)?;
                     if nz_u > 0 {
                         dequant_idct_4x4_add(
@@ -1259,12 +1366,23 @@ impl VxgbVideoDecoder {
         pred_mx: i32,
         pred_my: i32,
     ) -> Result<()> {
-        let mut mode = br.read_ue()?;
-        let mut has_res = false;
-        if w >= 8 && h >= 8 && mode >= 12 {
-            has_res = true;
-            mode -= 12;
-        }
+        let code = br.read_ue()?;
+        let big = w >= 8 && h >= 8;
+        let (mode, has_res) = if DS {
+            // DS VX code -> (block mode, residual): the 24-entry 16x16..8x8 dispatch tables of the
+            // retail decoder; smaller blocks have no residual codes.
+            let (m, r) = *DS_BLOCK_CODES
+                .get(code as usize)
+                .ok_or(Error::CorruptedData("invalid vx block code"))?;
+            if r && !big {
+                return Err(Error::CorruptedData("vx residual code on a small block"));
+            }
+            (m as u32, r)
+        } else if big && code >= 12 {
+            (code - 12, true)
+        } else {
+            (code, false)
+        };
 
         match mode {
             0 => self.mc_copy(br, 0, w, h, (pred_mx, pred_my), false)?,

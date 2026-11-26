@@ -1,4 +1,4 @@
-//! Nintendo DS Mobiclip (`MODS`) and VX (`VXDS`) audio codecs.
+//! Nintendo DS Mobiclip (`MODS`) and VX (`VXDS`): containers, VX video and the audio codecs.
 //!
 //! A DS movie names its audio codec in the header (`MODS` offset `0x18`):
 //!
@@ -13,9 +13,18 @@
 //! the decoders in retail DS games byte for byte (see the crate's corpus tests).
 
 pub mod audio;
+pub mod container;
+pub mod video;
 
 pub use audio::{
     decode_pcm_packet, AudioCodec, FastAudioDecoder, ImaAdpcmDecoder, DS_IMA_INDEX_TABLE,
     DS_IMA_STEP_TABLE, DS_SAMPLES_PER_PACKET, FAST_AUDIO_PACKET_SIZE, IMA_ADPCM_KEY_HEADER_SIZE,
     IMA_ADPCM_PACKET_SIZE, PCM_PACKET_SIZE,
 };
+pub use container::{
+    audio_start, split_vxds_audio, DsFrame, ModsFrames, ModsHeader, ModsMovie, VxdsFrames,
+    VxdsHeader, VxdsMovie, MAGIC_MODS, MAGIC_VXDS, VXDS_HEADER_SIZE,
+};
+#[cfg(feature = "alloc")]
+pub use video::y4m_header;
+pub use video::{VxdsVideoDecoder, VXDS_UV_PLANE_SIZE, VXDS_Y_PLANE_SIZE};
