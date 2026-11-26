@@ -112,6 +112,10 @@ The benchmark (`harness = false`) reports v1 ADPCM audio decode, v1 video I-fram
 
 This crate was developed clean-room from the ActImagine Mobiclip GBA v1/v2 specifications: strictly local git history only; no remote creation, push, or crates.io publish.
 
+## Community & Support
+
+Come discuss the wonders of GBA RE, modding, etc. — also the best way to report issues or bugs, or ask for help on your own project: https://discord.gg/khwxFSVNrS
+
 ## License
 
 Licensed under either of
