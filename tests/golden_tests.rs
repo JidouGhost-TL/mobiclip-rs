@@ -298,7 +298,7 @@ fn synthetic_stream_scan_roundtrip() {
     stream.extend_from_slice(&0u32.to_le_bytes()); // channels
     stream.extend_from_slice(&0u32.to_le_bytes()); // sample rate
     stream.extend_from_slice(&0u32.to_le_bytes()); // codec
-    // video type table (4-byte padded size field includes both bytes)
+                                                   // video type table (4-byte padded size field includes both bytes)
     stream.extend_from_slice(&2u32.to_le_bytes());
     stream.extend_from_slice(&[0u8, 1u8]);
     // video size table: size field, data size, max + sizes
@@ -324,8 +324,9 @@ fn synthetic_stream_scan_roundtrip() {
 // =====================================================================
 
 fn fastaudio_case(input: &[u8], expected: &[u8], label: &str) {
-    let cb = mobiclip::StandardAudioCodebook::parse(include_bytes!("golden/fastaudio_synth_cb.bin"))
-        .unwrap();
+    let cb =
+        mobiclip::StandardAudioCodebook::parse(include_bytes!("golden/fastaudio_synth_cb.bin"))
+            .unwrap();
     let mut dec = mobiclip::StandardAudioDecoder::new(cb);
     let mut out = vec![0i8; expected.len()];
     let (consumed, written) = dec.decode_stream_into(input, &mut out).unwrap();
@@ -477,7 +478,9 @@ fn v2_vxgb_synthetic_container_and_audio() {
 
     let mut dec = view.standard_audio_decoder().unwrap();
     let mut pcm = [0i8; mobiclip::STANDARD_AUDIO_GBA_SAMPLES_PER_FRAME];
-    let used = dec.decode_frame(view.standard_audio_packets(), &mut pcm).unwrap();
+    let used = dec
+        .decode_frame(view.standard_audio_packets(), &mut pcm)
+        .unwrap();
     assert_eq!(used, 10);
     let got: Vec<u8> = pcm.iter().map(|&s| s as u8).collect();
     assert_eq!(got.as_slice(), &expected[..]);
@@ -538,7 +541,10 @@ fn version_detect_v2_and_majesco_v1_and_v1_video() {
     let mut v2 = vec![0u8; 512];
     v2[0..16].copy_from_slice(&mobiclip::version::SIG_V2_FASTAUDIO);
     v2[64..80].copy_from_slice(&mobiclip::version::SIG_V2_ELIAS);
-    assert_eq!(MobiclipVersion::detect_from_bytes(&v2), Some(MobiclipVersion::GbaV2));
+    assert_eq!(
+        MobiclipVersion::detect_from_bytes(&v2),
+        Some(MobiclipVersion::GbaV2)
+    );
     assert!(MobiclipVersion::GbaV2.is_actimagine_mobiclip());
 
     let mut mj1 = vec![0u8; 512];
@@ -580,7 +586,9 @@ fn malformed_inputs_return_errors_without_panicking() {
     adpcm_frame.extend_from_slice(&64u32.to_le_bytes()); // 32 bytes/ch -> 1 word/ch -> 32 stereo samples
     adpcm_frame.extend_from_slice(&[0u8; 16]); // 8 bytes per channel (4B hdr + 4B word)
     let mut tiny_out = [0i8; 4];
-    assert!(stereo_adpcm.decode_frame(&adpcm_frame, &mut tiny_out).is_err());
+    assert!(stereo_adpcm
+        .decode_frame(&adpcm_frame, &mut tiny_out)
+        .is_err());
 
     // Odd-width apply_deblock must return InvalidDimensions, not panic.
     let mut odd_fb = vec![0u16; 9 * 9];
@@ -693,7 +701,7 @@ fn v2_vxgb_video_keyframe_pframe_cavlc_and_bgr555() {
     bw.write_ue(18);
     bw.write_ue(2); // Luma DC -> 0x80 at origin
     bw.write_ue(0); // Chroma DC -> (0x80, 0x80) at origin
-    // 8x8 sub-block (0,0): cbp_idx = 11 -> CBP_TABLE[11] = 31 (all 4 luma + chroma U/V)
+                    // 8x8 sub-block (0,0): cbp_idx = 11 -> CBP_TABLE[11] = 31 (all 4 luma + chroma U/V)
     bw.write_ue(11);
     // Luma 4x4 TL (nc=0): VLC0 (tc=1, t1=1) = 0b01, tz=0 = 0b1 (DC at index 0), sign=0 (+1)
     bw.write_bits(0b01, 2);

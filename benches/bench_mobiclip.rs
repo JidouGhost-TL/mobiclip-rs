@@ -83,7 +83,15 @@ fn main() {
     let iters = 2000;
     let start = Instant::now();
     for _ in 0..iters {
-        decode_frame(1, black_box(&pframe), black_box(&prev), black_box(&mut dst), w, h).unwrap();
+        decode_frame(
+            1,
+            black_box(&pframe),
+            black_box(&prev),
+            black_box(&mut dst),
+            w,
+            h,
+        )
+        .unwrap();
     }
     let elapsed = start.elapsed();
     let secs = elapsed.as_secs_f64();
@@ -98,7 +106,15 @@ fn main() {
     let iters = 2000;
     let start = Instant::now();
     for _ in 0..iters {
-        decode_frame(2, black_box(&pframe), black_box(&prev), black_box(&mut dst), w, h).unwrap();
+        decode_frame(
+            2,
+            black_box(&pframe),
+            black_box(&prev),
+            black_box(&mut dst),
+            w,
+            h,
+        )
+        .unwrap();
     }
     let elapsed = start.elapsed();
     let secs = elapsed.as_secs_f64();

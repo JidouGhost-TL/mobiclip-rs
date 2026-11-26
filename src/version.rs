@@ -112,10 +112,7 @@ impl MobiclipVersion {
 
         // 2. Late Majesco GBA Video (SFCD archive containing *.mmstr entries)
         if let Some(arch) = SfcdArchive::find_in_rom(rom) {
-            let has_mmstr = arch
-                .entries()
-                .flatten()
-                .any(|e| e.name.ends_with(".mmstr"));
+            let has_mmstr = arch.entries().flatten().any(|e| e.name.ends_with(".mmstr"));
             if has_mmstr {
                 return Some(Self::GbaVideoMajescoV2);
             }
@@ -133,7 +130,8 @@ impl MobiclipVersion {
         }
 
         // 5. Embedded ActImagine Mobiclip GBA v1 (35 retail GBA games)
-        if Self::contains_signature(rom, &SIG_ADPCM2) && Self::contains_signature(rom, &SIG_BITREF) {
+        if Self::contains_signature(rom, &SIG_ADPCM2) && Self::contains_signature(rom, &SIG_BITREF)
+        {
             #[cfg(feature = "alloc")]
             {
                 if scan_mobiclip_streams(rom).is_empty() {

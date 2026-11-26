@@ -415,7 +415,13 @@ impl PState<'_> {
 /// motion-vector stream. Motion-compensated reads outside the frame are
 /// edge-clamped (the ARM code reads framebuffer memory directly; all
 /// encoder-produced vectors stay in range for valid streams).
-pub fn decode_pframe(frame: &[u8], prev: &[u16], dst: &mut [u16], width: u32, height: u32) -> Result<()> {
+pub fn decode_pframe(
+    frame: &[u8],
+    prev: &[u16],
+    dst: &mut [u16],
+    width: u32,
+    height: u32,
+) -> Result<()> {
     let (w, h) = (width as usize, height as usize);
     if w == 0 || h == 0 || !w.is_multiple_of(8) || !h.is_multiple_of(8) {
         return Err(Error::InvalidDimensions { width, height });

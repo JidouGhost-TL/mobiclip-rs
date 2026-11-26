@@ -30,7 +30,9 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::UnexpectedEof => write!(f, "Unexpected end of data while parsing Mobiclip stream"),
+            Self::UnexpectedEof => {
+                write!(f, "Unexpected end of data while parsing Mobiclip stream")
+            }
             Self::InvalidHeader(msg) => write!(f, "Invalid Mobiclip header: {msg}"),
             Self::InvalidDimensions { width, height } => {
                 write!(f, "Invalid Mobiclip frame dimensions {width}x{height}")

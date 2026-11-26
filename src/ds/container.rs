@@ -2,9 +2,10 @@
 //!
 //! Both containers interleave video and audio per frame. A frame's payload holds the video
 //! bitstream first and then the audio packets of every track (`t0, t1, t0, t1, ...`), and
-//! neither container stores where the video ends. The video decoder reports it (see
-//! [`crate::ds::VxdsVideoDecoder::decode_frame_payload`]); [`split_vxds_audio`] then cuts the
-//! audio packets out of the rest of the frame.
+//! neither container stores where the video ends. The video decoders report it (see
+//! [`crate::ds::VxdsVideoDecoder::decode_frame_payload`] and
+//! [`crate::ds::ModsVideoDecoder::decode_frame_payload`]); [`split_vxds_audio`] and
+//! [`split_mods_audio`] then cut the audio packets out of the rest of the frame.
 //!
 //! Layouts (all little-endian), read from the retail players' open and frame routines:
 //!
@@ -274,6 +275,54 @@ pub fn split_vxds_audio<'a>(
     for k in 0..u32::from(packets_per_track) * tracks {
         let mode = (u16_at(payload, o + 2)? >> 12) as u8;
         let size = standard_audio_packet_size(mode);
+        let pkt = payload.get(o..o + size).ok_or(Error::UnexpectedEof)?;
+        sink(k % tracks, pkt);
+        o += size;
+    }
+    let pad = payload.len() - o;
+    if pad > 3 {
+        return Err(Error::CorruptedData(
+            "audio packets do not reach the end of the frame",
+        ));
+    }
+    Ok(pad)
+}
+
+/// Whether a `MODS` frame payload is a key (intra) frame: bit 15 of its first `u16`.
+#[must_use]
+pub fn mods_is_key_frame(payload: &[u8]) -> bool {
+    payload.get(1).is_some_and(|b| b & 0x80 != 0)
+}
+
+/// Cut a `MODS` frame's audio packets out of its payload.
+///
+/// `video_bits` is the decoded video length ([`crate::ds::ModsVideoDecoder::decode_frame_payload`]).
+/// On `N3` key frames 4 bytes follow the video. Packet sizes come from the codec: Standard (1)
+/// by each packet's mode bits, FastAudio (2) 40 bytes, IMA-ADPCM (3) 128 bytes plus a 4-byte
+/// header before each track's first packet of a key frame, PCM (4) 512 bytes. Calls
+/// `sink(track, packet)` in stream order (IMA key headers are passed with their packet) and returns
+/// the padding after the last packet (0..=3).
+pub fn split_mods_audio<'a>(
+    header: &ModsHeader,
+    payload: &'a [u8],
+    video_bits: usize,
+    packets_per_track: u16,
+    mut sink: impl FnMut(u32, &'a [u8]),
+) -> Result<usize> {
+    let key = mods_is_key_frame(payload);
+    let mut o = audio_start(video_bits) + if key && header.tag == *b"N3" { 4 } else { 0 };
+    let tracks = u32::from(header.audio_tracks);
+    if o > payload.len() {
+        return Err(Error::CorruptedData("video runs past the frame"));
+    }
+    for k in 0..u32::from(packets_per_track) * tracks {
+        let size = match header.audio_codec {
+            1 => standard_audio_packet_size((u16_at(payload, o + 2)? >> 12) as u8),
+            2 => 40,
+            3 => 128 + if key && k < tracks { 4 } else { 0 },
+            4 => 512,
+            c => return Err(Error::InvalidCodec(u32::from(c))),
+        };
         let pkt = payload.get(o..o + size).ok_or(Error::UnexpectedEof)?;
         sink(k % tracks, pkt);
         o += size;

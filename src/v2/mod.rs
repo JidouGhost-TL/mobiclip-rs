@@ -20,15 +20,15 @@ pub mod cavlc;
 pub mod container;
 pub mod video;
 
-pub use audio::{
-    standard_audio_packet_size, StandardAudioCodebook, StandardAudioDecoder,
-    STANDARD_AUDIO_CODEBOOK_SIZE, STANDARD_AUDIO_GBA_SAMPLES_PER_FRAME,
-    STANDARD_AUDIO_INTERNAL_SAMPLES, STANDARD_AUDIO_MODE_PACKET_SIZES,
-};
 #[allow(deprecated)]
 pub use audio::{
     fastaudio_packet_size, FastAudioCodebook, FastAudioDecoder, FASTAUDIO_CODEBOOK_SIZE,
     FASTAUDIO_SAMPLES_PER_FRAME,
+};
+pub use audio::{
+    standard_audio_packet_size, StandardAudioCodebook, StandardAudioDecoder,
+    STANDARD_AUDIO_CODEBOOK_SIZE, STANDARD_AUDIO_GBA_SAMPLES_PER_FRAME,
+    STANDARD_AUDIO_INTERNAL_SAMPLES, STANDARD_AUDIO_MODE_PACKET_SIZES,
 };
 #[cfg(feature = "alloc")]
 pub use container::{scan_vxgb_streams, VxgbStreamInfo};

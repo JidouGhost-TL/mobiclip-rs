@@ -11,11 +11,10 @@ use crate::error::{Error, Result};
 /// Standard 89-entry IMA ADPCM step table.
 pub const IMA_STEP_TABLE: [u16; 89] = [
     7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66,
-    73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408,
-    449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066,
-    2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630,
-    9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22358, 24633, 27086, 29794,
-    32767,
+    73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449,
+    494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272,
+    2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493,
+    10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22358, 24633, 27086, 29794, 32767,
 ];
 
 const fn build_delta_table() -> [[i16; 4]; 89] {
@@ -165,7 +164,11 @@ impl AudioDecoderState {
 /// Decode one complete ADPCM channel payload into `out`.
 ///
 /// Returns the number of samples written (`num_pcm16_bytes / 2`).
-pub fn decode_adpcm2_channel(payload: &[u8], num_pcm16_bytes: u32, out: &mut [i8]) -> Result<usize> {
+pub fn decode_adpcm2_channel(
+    payload: &[u8],
+    num_pcm16_bytes: u32,
+    out: &mut [i8],
+) -> Result<usize> {
     let mut state = AudioDecoderState::from_header(payload)?;
     state.decode_payload(payload, num_pcm16_bytes, out)
 }
@@ -235,7 +238,8 @@ impl AudioDecoder {
                     return Err(Error::UnexpectedEof);
                 }
                 let (l_pairs, _) = payload[..chan_bytes].as_chunks::<2>();
-                let (r_pairs, _) = payload[half_payload..half_payload + chan_bytes].as_chunks::<2>();
+                let (r_pairs, _) =
+                    payload[half_payload..half_payload + chan_bytes].as_chunks::<2>();
                 let (out_pairs, _) = out[..chan_bytes].as_chunks_mut::<2>();
                 for ((dst, &lp), &rp) in out_pairs.iter_mut().zip(l_pairs).zip(r_pairs) {
                     dst[0] = (i16::from_le_bytes(lp) >> 8) as i8;
@@ -286,7 +290,10 @@ fn decode_stereo_adpcm(
 
 /// Decode one ADPCM channel into an owned vector.
 #[cfg(feature = "alloc")]
-pub fn decode_adpcm2_channel_vec(payload: &[u8], num_pcm16_bytes: u32) -> Result<alloc::vec::Vec<i8>> {
+pub fn decode_adpcm2_channel_vec(
+    payload: &[u8],
+    num_pcm16_bytes: u32,
+) -> Result<alloc::vec::Vec<i8>> {
     let mut out = alloc::vec![0i8; (num_pcm16_bytes / 2) as usize];
     let n = decode_adpcm2_channel(payload, num_pcm16_bytes, &mut out)?;
     out.truncate(n);

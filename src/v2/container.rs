@@ -2,9 +2,7 @@
 //! mapper, and Majesco `SFCD` archive parser.
 
 use crate::error::{Error, Result};
-use crate::v2::audio::{
-    StandardAudioCodebook, StandardAudioDecoder, STANDARD_AUDIO_CODEBOOK_SIZE,
-};
+use crate::v2::audio::{StandardAudioCodebook, StandardAudioDecoder, STANDARD_AUDIO_CODEBOOK_SIZE};
 
 /// FourCC magic for single-movie 64 MiB Mobiclip GBA v2 streams (*Shrek*,
 /// *Shrek 2*, *Shark Tale*).
@@ -336,7 +334,11 @@ impl<'a> VxgbStreamView<'a> {
             return Err(Error::InvalidFrameIndex(index));
         }
         let off = (self.header.seek_offset as usize)
-            .checked_add((index as usize).checked_mul(16).ok_or(Error::UnexpectedEof)?)
+            .checked_add(
+                (index as usize)
+                    .checked_mul(16)
+                    .ok_or(Error::UnexpectedEof)?,
+            )
             .ok_or(Error::UnexpectedEof)?;
         let frame_idx = read_u32_le(self.stream, off)?;
         let video_bit_offset = read_u32_le(self.stream, off + 4)?;

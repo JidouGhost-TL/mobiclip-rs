@@ -444,7 +444,12 @@ impl StandardAudioDecoder {
             let lpc = self.rc_to_lpc(self.codebook.init_rc, cb0, cb1, cb2);
             self.lpc_prev[1] = lpc;
             let (b0, b1) = self.buf.split_at_mut(1);
-            iir_filter_slice(&mut self.lpc_hist, &b1[0][128..256], &mut b0[0][..128], &lpc);
+            iir_filter_slice(
+                &mut self.lpc_hist,
+                &b1[0][128..256],
+                &mut b0[0][..128],
+                &lpc,
+            );
         } else {
             let lpc_cur = self.rc_to_lpc(self.rc, cb0, cb1, cb2);
             let (cur_slot, prev_slot) = if self.buf_idx == 1 { (1, 0) } else { (0, 1) };
@@ -465,10 +470,30 @@ impl StandardAudioDecoder {
             } else {
                 (&b1[0][128..256], &mut b0[0][..128])
             };
-            iir_filter_slice(&mut self.lpc_hist, &ex_slice[0..32], &mut out_slice[0..32], &lpc_q1);
-            iir_filter_slice(&mut self.lpc_hist, &ex_slice[32..64], &mut out_slice[32..64], &lpc_mid);
-            iir_filter_slice(&mut self.lpc_hist, &ex_slice[64..96], &mut out_slice[64..96], &lpc_q3);
-            iir_filter_slice(&mut self.lpc_hist, &ex_slice[96..128], &mut out_slice[96..128], &lpc_cur);
+            iir_filter_slice(
+                &mut self.lpc_hist,
+                &ex_slice[0..32],
+                &mut out_slice[0..32],
+                &lpc_q1,
+            );
+            iir_filter_slice(
+                &mut self.lpc_hist,
+                &ex_slice[32..64],
+                &mut out_slice[32..64],
+                &lpc_mid,
+            );
+            iir_filter_slice(
+                &mut self.lpc_hist,
+                &ex_slice[64..96],
+                &mut out_slice[64..96],
+                &lpc_q3,
+            );
+            iir_filter_slice(
+                &mut self.lpc_hist,
+                &ex_slice[96..128],
+                &mut out_slice[96..128],
+                &lpc_cur,
+            );
         }
 
         self.buf_idx ^= 1;
@@ -575,8 +600,7 @@ impl StandardAudioDecoder {
         max_frames: usize,
     ) -> Result<alloc::vec::Vec<i16>> {
         let est_frames = max_frames.min(packets.len() / 10);
-        let mut out =
-            alloc::vec::Vec::with_capacity(est_frames * STANDARD_AUDIO_INTERNAL_SAMPLES);
+        let mut out = alloc::vec::Vec::with_capacity(est_frames * STANDARD_AUDIO_INTERNAL_SAMPLES);
         let mut in_pos = 0usize;
         let mut frames = 0usize;
         let mut frame = [0i16; STANDARD_AUDIO_INTERNAL_SAMPLES];

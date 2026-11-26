@@ -15,6 +15,8 @@
 pub mod audio;
 pub mod container;
 pub mod video;
+#[cfg(feature = "alloc")]
+pub mod vx2;
 
 pub use audio::{
     decode_pcm_packet, AudioCodec, FastAudioDecoder, ImaAdpcmDecoder, DS_IMA_INDEX_TABLE,
@@ -22,9 +24,12 @@ pub use audio::{
     IMA_ADPCM_PACKET_SIZE, PCM_PACKET_SIZE,
 };
 pub use container::{
-    audio_start, split_vxds_audio, DsFrame, ModsFrames, ModsHeader, ModsMovie, VxdsFrames,
-    VxdsHeader, VxdsMovie, MAGIC_MODS, MAGIC_VXDS, VXDS_HEADER_SIZE,
+    audio_start, mods_is_key_frame, split_mods_audio, split_vxds_audio, DsFrame, ModsFrames,
+    ModsHeader, ModsMovie, VxdsFrames, VxdsHeader, VxdsMovie, MAGIC_MODS, MAGIC_VXDS,
+    VXDS_HEADER_SIZE,
 };
 #[cfg(feature = "alloc")]
 pub use video::y4m_header;
 pub use video::{VxdsVideoDecoder, VXDS_UV_PLANE_SIZE, VXDS_Y_PLANE_SIZE};
+#[cfg(feature = "alloc")]
+pub use vx2::ModsVideoDecoder;

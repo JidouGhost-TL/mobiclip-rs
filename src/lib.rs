@@ -68,6 +68,11 @@ pub use audio::{
 pub use container::{scan_mobiclip_streams, StreamInfo};
 pub use container::{MobiclipHeader, MobiclipStreamView, HEADER_SIZE};
 pub use error::{Error, Result};
+#[allow(deprecated)]
+pub use v2::{
+    fastaudio_packet_size, FastAudioCodebook, FastAudioDecoder, FASTAUDIO_CODEBOOK_SIZE,
+    FASTAUDIO_SAMPLES_PER_FRAME,
+};
 #[cfg(feature = "alloc")]
 pub use v2::{scan_vxgb_streams, VxgbStreamInfo};
 pub use v2::{
@@ -75,11 +80,6 @@ pub use v2::{
     StandardAudioDecoder, VxgbBitReader, VxgbHeader, VxgbStreamView, VxgbVideoDecoder,
     STANDARD_AUDIO_CODEBOOK_SIZE, STANDARD_AUDIO_GBA_SAMPLES_PER_FRAME,
     STANDARD_AUDIO_INTERNAL_SAMPLES, STANDARD_AUDIO_MODE_PACKET_SIZES,
-};
-#[allow(deprecated)]
-pub use v2::{
-    fastaudio_packet_size, FastAudioCodebook, FastAudioDecoder, FASTAUDIO_CODEBOOK_SIZE,
-    FASTAUDIO_SAMPLES_PER_FRAME,
 };
 pub use version::MobiclipVersion;
 pub use video::{

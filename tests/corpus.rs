@@ -15,8 +15,9 @@
 
 use formatkit_corpus_test::{corpus_root, hash_bytes, run_dir, Args, Digest};
 use mobiclip::ds::{
-    decode_pcm_packet, split_vxds_audio, FastAudioDecoder, ImaAdpcmDecoder, VxdsMovie,
-    VxdsVideoDecoder, DS_SAMPLES_PER_PACKET, FAST_AUDIO_PACKET_SIZE, IMA_ADPCM_KEY_HEADER_SIZE,
+    decode_pcm_packet, mods_is_key_frame, split_mods_audio, split_vxds_audio, FastAudioDecoder,
+    ImaAdpcmDecoder, ModsMovie, ModsVideoDecoder, VxdsMovie, VxdsVideoDecoder,
+    DS_SAMPLES_PER_PACKET, FAST_AUDIO_PACKET_SIZE, IMA_ADPCM_KEY_HEADER_SIZE,
     IMA_ADPCM_PACKET_SIZE, PCM_PACKET_SIZE,
 };
 use mobiclip::v2::{
@@ -441,4 +442,97 @@ impl Digest for VxVideo {
 #[test]
 fn ds_vx_video_matches_retail_decoder() {
     run_dir("mobiclip-ds-vx-video", &VxVideo);
+}
+
+// ------------------------------------------------------------------------------------------
+// libMobiclip (`MODS`) video. A sample is a whole retail movie; `expected_frames` holds the
+// SHA-256 of every frame the retail `__Vx2Codec` decoded (I420, 32 bytes per frame). Every
+// frame's audio must also close the frame exactly (the demux check).
+
+struct ModsVideo;
+
+impl Digest for ModsVideo {
+    fn digest(&self, bytes: &[u8], args: &Args) -> Res<Value> {
+        let movie = ModsMovie::parse(bytes).map_err(|e| malformed("header", e))?;
+        let h = movie.header;
+        let want = match args.str("expected_frames") {
+            Some(name) => Some(companion("mobiclip-ds-mods-video", name)?),
+            None => None,
+        };
+        let mut dec =
+            ModsVideoDecoder::new(h.width, h.height).map_err(|e| malformed("decoder", e))?;
+        let mut frame = vec![0u8; dec.i420_frame_size()];
+        let mut all = Vec::new();
+        let (mut frames, mut video_bytes, mut keys) = (0usize, 0usize, 0usize);
+        for f in movie.frames() {
+            let f = f.map_err(|e| malformed("frame", e))?;
+            keys += usize::from(mods_is_key_frame(f.payload));
+            let bits = dec
+                .decode_frame_payload(f.payload)
+                .map_err(|e| malformed(&format!("frame {}", f.index), e))?;
+            if h.audio_codec != 0 {
+                split_mods_audio(&h, f.payload, bits, f.audio_packets, |_, _| {})
+                    .map_err(|e| malformed(&format!("frame {} audio", f.index), e))?;
+            }
+            dec.write_i420(&mut frame)
+                .map_err(|e| malformed("i420", e))?;
+            let got = hash_bytes(&frame);
+            if let Some(w) = &want {
+                let exp: String = w
+                    .get(32 * frames..32 * frames + 32)
+                    .ok_or_else(|| malformed("decode", format!("frame {frames} past the golden")))?
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect();
+                if got != exp {
+                    return Err(malformed(
+                        "decode",
+                        format!("frame {frames} differs from the retail decoder"),
+                    ));
+                }
+            }
+            all.extend_from_slice(got.as_bytes());
+            frames += 1;
+            video_bytes += mobiclip::ds::audio_start(bits);
+        }
+        if let Some(w) = &want {
+            if w.len() != 32 * frames {
+                return Err(malformed(
+                    "decode",
+                    format!("{frames} frames, retail decoder gave {}", w.len() / 32),
+                ));
+            }
+        }
+        let tag = String::from_utf8_lossy(&h.tag).into_owned();
+        let mut cov = vec![
+            format!("size:{}x{}", h.width, h.height),
+            format!("tag:{tag}"),
+            format!("audio:{}", h.audio_codec),
+            "frames:key".to_string(),
+        ];
+        if frames > keys {
+            cov.push("frames:inter".into());
+        }
+        let frames_hash = match &want {
+            Some(w) => hash_bytes(w),
+            None => hash_bytes(&all),
+        };
+        Ok(json!({
+            "coverage": sorted(cov),
+            "fields": {
+                "frames": frames,
+                "width": h.width,
+                "height": h.height,
+                "key_frames": keys,
+                "video_bytes": video_bytes,
+            },
+            "file_hash": hash_bytes(bytes),
+            "frames_hash": frames_hash,
+        }))
+    }
+}
+
+#[test]
+fn ds_mods_video_matches_retail_decoder() {
+    run_dir("mobiclip-ds-mods-video", &ModsVideo);
 }

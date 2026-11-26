@@ -429,12 +429,7 @@ const TOTAL_ZEROS_12: &[VlcEntry] = &[
     e(0b0000, 4, 0),
 ];
 
-const TOTAL_ZEROS_13: &[VlcEntry] = &[
-    e(0b1, 1, 2),
-    e(0b01, 2, 3),
-    e(0b001, 3, 1),
-    e(0b000, 3, 0),
-];
+const TOTAL_ZEROS_13: &[VlcEntry] = &[e(0b1, 1, 2), e(0b01, 2, 3), e(0b001, 3, 1), e(0b000, 3, 0)];
 
 const TOTAL_ZEROS_14: &[VlcEntry] = &[e(0b1, 1, 2), e(0b01, 2, 1), e(0b00, 2, 0)];
 
@@ -461,12 +456,7 @@ const TOTAL_ZEROS_TABLES: [&[VlcEntry]; 15] = [
 /// ITU-T H.264 Table 9-10 (`run_before` for `zeros_left = 1..=6`).
 const RUN_BEFORE_1: &[VlcEntry] = &[e(0b1, 1, 0), e(0b0, 1, 1)];
 const RUN_BEFORE_2: &[VlcEntry] = &[e(0b1, 1, 0), e(0b01, 2, 1), e(0b00, 2, 2)];
-const RUN_BEFORE_3: &[VlcEntry] = &[
-    e(0b11, 2, 0),
-    e(0b10, 2, 1),
-    e(0b01, 2, 2),
-    e(0b00, 2, 3),
-];
+const RUN_BEFORE_3: &[VlcEntry] = &[e(0b11, 2, 0), e(0b10, 2, 1), e(0b01, 2, 2), e(0b00, 2, 3)];
 const RUN_BEFORE_4: &[VlcEntry] = &[
     e(0b11, 2, 0),
     e(0b10, 2, 1),
@@ -574,11 +564,7 @@ pub fn decode_run_before(br: &mut VxgbBitReader<'_>, zeros_left: u8) -> Result<u
 
 /// Decode one 4×4 CAVLC residual block in zigzag scan order into `coeffs`,
 /// returning `total_coeff` (`0..=16`).
-pub fn decode_cavlc_4x4(
-    br: &mut VxgbBitReader<'_>,
-    nc: u8,
-    coeffs: &mut [i32; 16],
-) -> Result<u8> {
+pub fn decode_cavlc_4x4(br: &mut VxgbBitReader<'_>, nc: u8, coeffs: &mut [i32; 16]) -> Result<u8> {
     *coeffs = [0; 16];
     let (tc, t1) = decode_coeff_token(br, nc)?;
     if tc == 0 {
