@@ -1,0 +1,56 @@
+[package]
+name = "mobiclip-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+mobiclip = { path = ".." }
+
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+debug-assertions = true
+overflow-checks = true
+
+[[bin]]
+name = "movie"
+path = "fuzz_targets/movie.rs"
+test = false
+doc = false
+[[bin]]
+name = "ds_container"
+path = "fuzz_targets/ds_container.rs"
+test = false
+doc = false
+[[bin]]
+name = "ds_audio"
+path = "fuzz_targets/ds_audio.rs"
+test = false
+doc = false
+[[bin]]
+name = "mods_video"
+path = "fuzz_targets/mods_video.rs"
+test = false
+doc = false
+[[bin]]
+name = "vxds_video"
+path = "fuzz_targets/vxds_video.rs"
+test = false
+doc = false
+[[bin]]
+name = "gba_v2"
+path = "fuzz_targets/gba_v2.rs"
+test = false
+doc = false
+[[bin]]
+name = "gba_v1"
+path = "fuzz_targets/gba_v1.rs"
+test = false
+doc = false

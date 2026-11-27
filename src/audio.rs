@@ -294,6 +294,15 @@ pub fn decode_adpcm2_channel_vec(
     payload: &[u8],
     num_pcm16_bytes: u32,
 ) -> Result<alloc::vec::Vec<i8>> {
+    // Validate the payload before sizing the output from the header-supplied length.
+    let words = (num_pcm16_bytes / 32) as usize;
+    if words
+        .checked_mul(4)
+        .and_then(|n| n.checked_add(4))
+        .is_none_or(|n| payload.len() < n)
+    {
+        return Err(Error::UnexpectedEof);
+    }
     let mut out = alloc::vec![0i8; (num_pcm16_bytes / 2) as usize];
     let n = decode_adpcm2_channel(payload, num_pcm16_bytes, &mut out)?;
     out.truncate(n);

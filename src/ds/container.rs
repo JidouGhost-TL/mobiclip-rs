@@ -272,7 +272,10 @@ pub fn split_vxds_audio<'a>(
     if o > payload.len() {
         return Err(Error::CorruptedData("video runs past the frame"));
     }
-    for k in 0..u32::from(packets_per_track) * tracks {
+    let count = u32::from(packets_per_track)
+        .checked_mul(tracks)
+        .ok_or(Error::CorruptedData("VXDS audio packet count overflows"))?;
+    for k in 0..count {
         let mode = (u16_at(payload, o + 2)? >> 12) as u8;
         let size = standard_audio_packet_size(mode);
         let pkt = payload.get(o..o + size).ok_or(Error::UnexpectedEof)?;
@@ -371,7 +374,10 @@ impl ModsHeader {
         if data.get(..4) != Some(&MAGIC_MODS[..]) {
             return Err(Error::InvalidHeader("not a MODS movie"));
         }
-        let tag = [*data.get(4).ok_or(Error::UnexpectedEof)?, data[5]];
+        let tag = match data.get(4..6) {
+            Some(&[a, b]) => [a, b],
+            _ => return Err(Error::UnexpectedEof),
+        };
         let h = Self {
             tag,
             frames: u32_at(data, 8)?,

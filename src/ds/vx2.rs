@@ -38,6 +38,9 @@ use crate::v2::video::VxgbBitReader;
 
 const STRIDE: usize = 256;
 const NBUF: usize = 6;
+/// Tallest frame accepted (the DS screen; every retail `MODS` stream seen is at most 192 rows).
+/// The frame buffers are allocated from it, so it bounds what a header can make us allocate.
+const MAX_HEIGHT: u32 = 192;
 
 include!("vx2_tables.rs");
 
@@ -193,6 +196,7 @@ impl ModsVideoDecoder {
         if width == 0
             || height == 0
             || width > 256
+            || height > MAX_HEIGHT
             || !width.is_multiple_of(16)
             || !height.is_multiple_of(16)
         {

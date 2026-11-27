@@ -23,6 +23,11 @@ use super::vx2::ModsVideoDecoder;
 use crate::error::{Error, Result};
 use crate::v2::{StandardAudioCodebook, StandardAudioDecoder, STANDARD_AUDIO_INTERNAL_SAMPLES};
 
+/// Most audio tracks a movie may declare. [`MovieDecoder::new`] builds one decoder per track
+/// before reading any frame, so this bounds what a header alone can make it allocate. Retail
+/// movies carry at most 14 (`MODS`) and 2 (`VXDS`).
+const MAX_TRACKS: u32 = 16;
+
 /// Which DS movie container a [`MovieDecoder`] reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MovieKind {
@@ -128,10 +133,18 @@ pub struct MovieDecoder<'a> {
     inner: Inner<'a>,
     info: MovieInfo,
     tracks: Vec<Track>,
+    /// Frames returned so far.
+    decoded: u32,
+    /// Set by the first error: the reference frames and audio state are no longer the
+    /// retail decoder's, so every later call fails too.
+    failed: bool,
 }
 
 impl<'a> MovieDecoder<'a> {
     /// Parse the movie header (`VXDS` or `MODS`, by its magic) and set up the decoders.
+    ///
+    /// The header is checked before anything is allocated from it: frames at most 256 x 192,
+    /// at most 16 audio tracks.
     pub fn new(data: &'a [u8]) -> Result<Self> {
         match data.get(..4) {
             Some(m) if m == MAGIC_VXDS => Self::new_vxds(data),
@@ -144,6 +157,9 @@ impl<'a> MovieDecoder<'a> {
     fn new_vxds(data: &'a [u8]) -> Result<Self> {
         let movie = VxdsMovie::parse(data)?;
         let h = movie.header;
+        if h.audio_tracks > MAX_TRACKS {
+            return Err(Error::InvalidHeader("more than 16 audio tracks"));
+        }
         let video = VxdsVideoDecoder::new_boxed(h.width, h.height, h.quantizer)?;
         let mut tracks = Vec::new();
         for t in 0..h.audio_tracks {
@@ -169,6 +185,8 @@ impl<'a> MovieDecoder<'a> {
             },
             info,
             tracks,
+            decoded: 0,
+            failed: false,
         })
     }
 
@@ -189,6 +207,9 @@ impl<'a> MovieDecoder<'a> {
         } else {
             0
         };
+        if n > MAX_TRACKS {
+            return Err(Error::InvalidHeader("more than 16 audio tracks"));
+        }
         let mut tracks = Vec::new();
         for t in 0..n {
             tracks.push(match codec {
@@ -220,6 +241,8 @@ impl<'a> MovieDecoder<'a> {
             },
             info,
             tracks,
+            decoded: 0,
+            failed: false,
         })
     }
 
@@ -262,7 +285,30 @@ impl<'a> MovieDecoder<'a> {
     /// Decode the next frame's video and audio. Each track's samples are appended to
     /// `audio[track]` (tracks past `audio.len()` are decoded and dropped). Returns the frame
     /// number, or `None` after the last frame.
+    ///
+    /// After an error every later call fails: the decoder state no longer matches the retail
+    /// decoder's, so later frames would not be exact. A movie whose frame records end before
+    /// the declared frame count fails with [`Error::UnexpectedEof`].
     pub fn decode_next(&mut self, audio: &mut [Vec<i16>]) -> Result<Option<u32>> {
+        if self.failed {
+            return Err(Error::CorruptedData(
+                "movie decoding stopped at an earlier error",
+            ));
+        }
+        let r = self.decode_next_frame(audio);
+        match r {
+            Ok(Some(_)) => self.decoded += 1,
+            Ok(None) if self.decoded < self.info.frames => {
+                self.failed = true;
+                return Err(Error::UnexpectedEof);
+            }
+            Ok(None) => {}
+            Err(_) => self.failed = true,
+        }
+        r
+    }
+
+    fn decode_next_frame(&mut self, audio: &mut [Vec<i16>]) -> Result<Option<u32>> {
         let tracks = &mut self.tracks;
         let mut status = Ok(());
         let mut sink = |t: u32, pkt: &[u8]| {
@@ -370,5 +416,6 @@ mod tests {
         }
         assert!(MovieDecoder::new(b"RIFF").is_err());
         assert!(MovieDecoder::new(b"MO").is_err());
+        assert!(MovieDecoder::new(b"MODSN").is_err());
     }
 }

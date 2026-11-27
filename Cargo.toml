@@ -38,6 +38,10 @@ required-features = ["std"]
 name = "corpus"
 required-features = ["std"]
 
+[[test]]
+name = "hostile_input"
+required-features = ["alloc"]
+
 [[bench]]
 name = "bench_mobiclip"
 harness = false
