@@ -86,6 +86,11 @@ pub use v2::{
     STANDARD_AUDIO_INTERNAL_SAMPLES, STANDARD_AUDIO_MODE_PACKET_SIZES,
 };
 pub use version::MobiclipVersion;
+
+/// The README's code blocks, compiled and run as doctests.
+#[cfg(all(doctest, feature = "std"))]
+#[doc = include_str!("../README.md")]
+pub struct ReadmeDoctests;
 pub use video::{
     apply_deblock, bgr555_avg, bgr555_to_rgb888, bgr555_to_rgba8888, decode_frame, decode_iframe,
     decode_pframe, div3_lut,

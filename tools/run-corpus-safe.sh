@@ -11,7 +11,10 @@ usage: FORMATKIT_CORPUS_DIR=/path/to/corpus tools/run-corpus-safe.sh CARGO_TEST_
 
 example:
   FORMATKIT_CORPUS_DIR="/path/to/corpus" \
-    tools/run-corpus-safe.sh --test corpus
+    tools/run-corpus-safe.sh --release --test corpus
+
+Use --release: the corpus suite takes about 15 s in release and over 4 minutes
+in the debug profile.
 
 The runner permits one corpus job per user across all worktrees (and across
 every formatkit-based workspace), limits Cargo and Rust tests to one worker,

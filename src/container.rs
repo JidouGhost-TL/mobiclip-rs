@@ -245,6 +245,10 @@ impl<'a> MobiclipStreamView<'a> {
     }
 
     /// Compressed bytes of video frame `index`.
+    ///
+    /// The stream stores only frame sizes, so this sums the sizes of every earlier frame:
+    /// it costs O(`index`), and calling it for every frame is O(n²). Use
+    /// [`Self::video_frames`] to walk the frames in linear time.
     pub fn video_frame(&self, index: u32) -> Result<&'a [u8]> {
         Self::frame_at(
             self.video_sizes,
@@ -255,6 +259,10 @@ impl<'a> MobiclipStreamView<'a> {
     }
 
     /// Compressed bytes of audio frame `index`.
+    ///
+    /// The stream stores only frame sizes, so this sums the sizes of every earlier frame:
+    /// it costs O(`index`), and calling it for every frame is O(n²). Use
+    /// [`Self::audio_frames`] to walk the frames in linear time.
     pub fn audio_frame(&self, index: u32) -> Result<&'a [u8]> {
         Self::frame_at(
             self.audio_sizes,

@@ -7,13 +7,29 @@
 
 > **Looking for a ready-to-use GBA reverse-engineering CLI?** Explore **[gbakit](https://github.com/JidouGhost-TL/gbakit)** for corpus-wide GBA ROM scanning, audio/video extraction, and tooling across the entire gbakit ecosystem.
 
-This crate implements the **ActImagine Mobiclip GBA v1** codec found in 35 retail GBA games (188 verified streams) and **ActImagine Mobiclip GBA v2** (`VXGB` / `VX++` container, 64 MiB GBA Matrix mapper, and byte-exact **FastAudio** LPC/CELP decoder) from the 64 MiB DreamWorks *Game Boy Advance Video* cartridges, plus full generation detection across all 32 retail *Game Boy Advance Video* cartridges, and the Nintendo DS libVX (`VXDS`) and libMobiclip (`MODS`) movie formats — with byte-exact ARM7TDMI golden tests, `no_std` support, and zero external dependencies.
+This crate implements the **ActImagine Mobiclip GBA v1** codec found in 35 retail GBA games (188 verified streams) and **ActImagine Mobiclip GBA v2** (`VXGB` / `VX++` container, 64 MiB GBA Matrix mapper, and byte-exact **Standard Audio** (`__SxCodec`) LPC/CELP decoder) from the 64 MiB DreamWorks *Game Boy Advance Video* cartridges, plus full generation detection across all 32 retail *Game Boy Advance Video* cartridges, and the Nintendo DS libVX (`VXDS`) and libMobiclip (`MODS`) movie formats — with byte-exact ARM7TDMI golden tests, `no_std` support, and zero external dependencies.
 
 ## Features
 
-- **Zero external dependencies** (`[dependencies]` is empty), `#![deny(unsafe_code)]`
+- **Zero external dependencies** (`[dependencies]` is empty), `#![forbid(unsafe_code)]`
 - `#![cfg_attr(not(feature = "std"), no_std)]` with `std` (default) and `alloc` cargo features
+- Minimum supported Rust version: 1.88
 - Dual-licensed `MIT OR Apache-2.0`
+
+## Installation
+
+```toml
+[dependencies]
+mobiclip = "0.2.1"
+```
+
+| Feature | Default | What it adds |
+|---|---|---|
+| `std` | yes | `std::error::Error` for `Error`; implies `alloc` |
+| `alloc` | via `std` | `ds::ModsVideoDecoder`, `ds::MovieDecoder`, `ds::y4m_header`, the ROM stream scanners, `new_boxed` and the other `Vec`/`Box`-returning helpers; the VX frame ring moves to the heap |
+| (none) | | `no_std` without allocation: GBA v1/v2, VX video, every audio codec, the containers |
+
+Use 0.2.1 or later for DS `MODS` movies: 0.2.0 decodes `N1` movies wrongly without an error. See [CHANGELOG.md](CHANGELOG.md) for the behaviour changes between releases.
 
 ### Version & Generation Detection
 
@@ -23,7 +39,7 @@ This crate implements the **ActImagine Mobiclip GBA v1** codec found in 35 retai
 |---|---:|---|---|
 | `GbaV1` | 35 GBA games (188 streams) | 32-byte Mobiclip header | Native BGR555 BTC/binary-tree video + 2-bit ADPCM / PCM16 audio |
 | `GbaV1Video` | 4 carts (*Pokémon* GBA Video, 32 MiB) | Standalone cartridge player | ActImagine Mobiclip v1 native BGR555 BTC/binary-tree video |
-| `GbaV2` | 4 carts (DreamWorks, 64 MiB Matrix) | `VXGB` / `VX++` | YUV420 quadtree video + ActImagine FastAudio 8-pole LPC |
+| `GbaV2` | 4 carts (DreamWorks, 64 MiB Matrix) | `VXGB` / `VX++` | YUV420 quadtree video + ActImagine Standard Audio (`__SxCodec`) 8-pole LPC |
 | `GbaVideoMajescoV1` | 14 carts (early Majesco/4Kids, 32 MiB) | Hydrogen `StreamBase` | Codebook video + `SoundPlayer_ADPCM` |
 | `GbaVideoMajescoV2` | 10 carts (late Majesco, 32 MiB) | `SFCD` / `.mmstr` archive | Late Majesco GBA Video player |
 
@@ -37,12 +53,12 @@ This crate implements the **ActImagine Mobiclip GBA v1** codec found in 35 retai
   - **Post-Filter (`type 2`)**: P-frame followed by 50/50 BGR555 averaging across 8×8 vertical and horizontal block boundaries, written only into the pixel right of / below each boundary.
   - Conversion helpers to RGB888 / RGBA8888 slices (`bgr555_to_rgba8888`, `bgr555_to_rgb888`).
 
-### Mobiclip GBA v2 (`v2`) — 64 MiB Banking, `VXGB`/`VX++`, `SFCD` & FastAudio
+### Mobiclip GBA v2 (`v2`) — 64 MiB Banking, `VXGB`/`VX++`, `SFCD` & Standard Audio
 
 - **64 MiB GBA Matrix Mapper (`GbaMatrixMapper`)**: hardware-accurate model of the 64 MiB GBA Matrix bank-switching mapper (`0x0880_0180` control, `0x0800_0180` busy status, 512-byte sectors mapped into the 4 KiB virtual window `0x0800_1000..0x0800_1FFF`) plus linear 64 MiB reads.
-- **`VXGB` / `VX++` Container (`VxgbHeader`, `VxgbStreamView`, `scan_vxgb_streams`)**: zero-copy 48-byte header & stream parser exposing raw video track, 3,124-byte (`0x0C34`) FastAudio VQ codebook, packed FastAudio packets, and chapter tables.
+- **`VXGB` / `VX++` Container (`VxgbHeader`, `VxgbStreamView`, `scan_vxgb_streams`)**: zero-copy 48-byte header & stream parser exposing raw video track, 3,124-byte (`0x0C34`) Standard Audio VQ codebook, packed Standard Audio packets, and chapter tables.
 - **Majesco `SFCD` Archive (`SfcdArchive`, `SfcdEntry`)**: zero-allocation directory parser for late Majesco GBA Video `*.mmstr` / `main.bin` archives.
-- **ActImagine FastAudio (`FastAudioCodebook`, `FastAudioDecoder`)**: bit-exact 8-pole Q14 all-pole LPC/CELP decoder with 3-stage reflection-coefficient VQ, Levinson-Durbin step-up, 4-subframe LPC interpolation, sparse 2/3-bit pulse excitation (10/12/14/20-byte packets), 4× linear upsampling, and 2nd-order error-diffusion noise shaping to 512 signed 8-bit DirectSound PCM samples per packet.
+- **ActImagine Standard Audio (`__SxCodec`; `StandardAudioCodebook`, `StandardAudioDecoder`)**: bit-exact 8-pole Q14 all-pole LPC/CELP decoder with 3-stage reflection-coefficient VQ, Levinson-Durbin step-up, 4-subframe LPC interpolation, sparse 2/3-bit pulse excitation (10/12/14/20-byte packets), 4× linear upsampling, and 2nd-order error-diffusion noise shaping to 512 signed 8-bit DirectSound PCM samples per packet. Versions before 0.1.1 called this codec "FastAudio"; the old names (`FastAudioDecoder`, `FASTAUDIO_*`, `fastaudio_*`) remain as deprecated aliases. The DS FastAudio codec (`__FaCodec`) is a different codec: `ds::FastAudioDecoder`.
 
 ### Nintendo DS audio (`MODS` / `VXDS`)
 
@@ -55,9 +71,9 @@ This crate implements the **ActImagine Mobiclip GBA v1** codec found in 35 retai
 
 - **Containers (`ds::VxdsMovie`, `ds::ModsMovie`)**: header, frame walk, key-frame index and Standard-audio codebooks for libVX `VXDS` and libMobiclip `MODS` movies. Neither container stores where a frame's video ends, so `ds::split_vxds_audio` / `ds::split_mods_audio` cut a frame's audio packets out after the video decoder has reported the video length.
 - **libVX video (`ds::VxdsVideoDecoder`)**: the GBA `VXGB` bitstream with the DS block-code and coded-block-pattern tables and 32-bit motion vectors, frames up to 256x192. `write_i420` gives the codec's own YUV 4:2:0 planes without colour conversion, and `ds::y4m_header` frames them as YUV4MPEG2 (`examples/ds_vx_y4m.rs`). Frame-exact against the retail `VxUnpack`: all 325 distinct `VXDS` movies of 69 retail titles, 290,488 frames; every one of the 1,798 libVX demo frames consumes exactly the bit length the encoder stored for it (`examples/ds_vx_bitgate.rs`).
-- **libMobiclip video (`ds::ModsVideoDecoder`, `alloc`)**: the `Vx2` codec of `MODS` movies. Intra frames use H.264-style 8x8/4x4 intra prediction with predicted modes, a plane-fit predictor and 8x8/4x4 integer transforms; inter frames use a 16x16-to-2x2 partition tree, median-predicted motion vectors, truncating half-pel motion compensation from up to five reference frames; residuals are run/level/last VLCs with three escape modes. `write_i420` gives the decoded planes before the player's display deblock (`examples/ds_mods_y4m.rs`), and `ds::split_mods_audio` cuts each frame's audio out after the video. Both retail builds of the codec are supported, chosen by the movie's tag (`ds::ModsVideoDecoder::for_tag`): `N2`/`N3` (libMobiclip 1.0RC2 to 1.2.2) and `N1` (the early `MO` player, whose codec differs only in its inter block-type codes and a narrower clamp table). Checked frame by frame against the retail decoders (see the corpus tests). The retail inverse transforms clamp through a table (index -64..319, `N1` -32..287); when a residual overflows it the retail output depends on the bytes the game linked around that table, so this decoder returns an error for that frame instead of guessing. Tags other than `N1`/`N2`/`N3` are refused.
+- **libMobiclip video (`ds::ModsVideoDecoder`, `alloc`)**: the `Vx2` codec of `MODS` movies. Intra frames use H.264-style 8x8/4x4 intra prediction with predicted modes, a plane-fit predictor and 8x8/4x4 integer transforms; inter frames use a 16x16-to-2x2 partition tree, median-predicted motion vectors, truncating half-pel motion compensation from up to five reference frames; residuals are run/level/last VLCs with three escape modes. `write_i420` gives the decoded planes before the player's display deblock (`examples/ds_mods_y4m.rs`), and `ds::split_mods_audio` cuts each frame's audio out after the video. Both retail builds of the codec are supported, chosen by the movie's tag (`ds::ModsVideoDecoder::for_tag`): `N2`/`N3` (libMobiclip 1.0RC2 to 1.2.2) and `N1` (the early `MO` player, whose codec differs only in its inter block-type codes and a narrower clamp table). Checked frame by frame against the retail decoders (see the corpus tests). The retail inverse transforms clamp through a table (index -64..319, `N1` -32..287); when a residual overflows it the retail output depends on the bytes the game linked around that table, so this decoder refuses that frame with `Error::OutsideRetailClampTable { frame }` instead of guessing (2 of the 1,677 retail `MODS` streams of the sweep do this). Tags other than `N1`/`N2`/`N3` are refused.
 
-- **Whole movies (`ds::MovieDecoder`, `alloc`)**: opens a `VXDS` or `MODS` movie by its magic and decodes it frame by frame: the video (`write_i420`, framed by `y4m_header`) and every audio track as `i16` samples, chaining video decode, audio demux and each track's codec the way the retail players do (`examples/ds_movie_export.rs` writes a `.y4m` plus one WAV per track). Checked whole-movie against the retail decoders (corpus test `ds_movie_decoder_matches_retail_tracks`): 33 movies (27 `MODS` of all three tags, 6 `VXDS`) and their 63 tracks across all four audio codecs reproduce the retail output, 49 tracks whole and the 14 tracks of one IMA-ADPCM movie up to where the retail run stopped. The video of the 64 movies in the two video keys of 0.2.0 (25,517 frames) was also checked frame by frame through this path.
+- **Whole movies (`ds::MovieDecoder`, `alloc`)**: opens a `VXDS` or `MODS` movie by its magic and decodes it frame by frame: the video (`write_i420`, framed by `y4m_header`) and every audio track as `i16` samples, chaining video decode, audio demux and each track's codec the way the retail players do (`examples/ds_movie_export.rs` writes a `.y4m` plus one WAV per track). Checked whole-movie against the retail decoders (corpus test `ds_movie_decoder_matches_retail_tracks`): 33 movies (27 `MODS` of all three tags, 6 `VXDS`) and their 63 tracks across all four audio codecs reproduce the retail output, 49 tracks whole and the 14 tracks of one IMA-ADPCM movie up to where the retail run stopped. The video of the 64 movies in the two video keys of 0.2.0 (25,517 frames) was also checked frame by frame through this path. Every audio track is mono `i16` at `info().audio_rate` Hz. After any error the decoder is latched (every later `decode_next` fails), and a movie whose frame records end before the declared count is an `UnexpectedEof` error, not a short success.
 
 ## Quickstart
 
@@ -75,39 +91,91 @@ assert_eq!(written, 16);
 ```
 
 ```rust
-use mobiclip::{VxgbStreamView, FASTAUDIO_SAMPLES_PER_FRAME};
+use mobiclip::{VxgbStreamView, STANDARD_AUDIO_GBA_SAMPLES_PER_FRAME};
 
-// Mobiclip GBA v2: parse a VXGB/VX++ stream and decode FastAudio packets (512 i8 samples/frame).
-fn decode_first_v2_audio_frame(rom: &[u8], offset: usize) -> mobiclip::Result<[i8; FASTAUDIO_SAMPLES_PER_FRAME]> {
+// Mobiclip GBA v2: parse a VXGB/VX++ stream and decode its first Standard Audio packet
+// (512 i8 GBA DirectSound samples per packet).
+fn decode_first_v2_audio_frame(
+    rom: &[u8],
+    offset: usize,
+) -> mobiclip::Result<[i8; STANDARD_AUDIO_GBA_SAMPLES_PER_FRAME]> {
     let view = VxgbStreamView::parse_at(rom, offset)?;
-    let mut dec = view.fastaudio_decoder()?;
-    let mut pcm = [0i8; FASTAUDIO_SAMPLES_PER_FRAME];
-    let _consumed = dec.decode_frame(view.fastaudio_packets(), &mut pcm)?;
+    let mut dec = view.standard_audio_decoder()?;
+    let mut pcm = [0i8; STANDARD_AUDIO_GBA_SAMPLES_PER_FRAME];
+    let _consumed = dec.decode_frame(view.standard_audio_packets(), &mut pcm)?;
     Ok(pcm)
 }
 ```
 
+Nintendo DS `VXDS` / `MODS`: stream a whole movie to `out.y4m` plus one WAV per audio track
+(`out.track0.wav`, ...). Every track is mono 16-bit at `info().audio_rate` Hz. Nothing grows
+with the movie's length: each frame is written as it is decoded, and each track's samples are
+appended to its WAV and drained. [`examples/ds_movie_export.rs`](examples/ds_movie_export.rs)
+is a ready-made command-line version (`cargo run --release --example ds_movie_export -- movie.mods out`).
+
 ```rust,no_run
 use mobiclip::ds::MovieDecoder;
+use std::fs::File;
+use std::io::{BufWriter, Seek, SeekFrom, Write};
 
-// Nintendo DS VXDS / MODS: decode a whole movie to YUV4MPEG2 plus one i16 stream per audio track.
-fn export(movie: &[u8]) -> mobiclip::Result<(Vec<u8>, Vec<Vec<i16>>)> {
-    let mut dec = MovieDecoder::new(movie)?;
-    let mut y4m = dec.y4m_header().into_bytes();
-    let mut frame = vec![0u8; dec.i420_frame_size()];
-    let mut tracks = vec![Vec::new(); dec.info().audio_tracks as usize];
-    while dec.decode_next(&mut tracks)?.is_some() {
-        dec.write_i420(&mut frame)?;
-        y4m.extend_from_slice(b"FRAME\n");
-        y4m.extend_from_slice(&frame);
+/// A 16-bit mono WAV header for `bytes` bytes of samples.
+fn wav_header(rate: u32, bytes: u32) -> Vec<u8> {
+    let mut h = Vec::with_capacity(44);
+    h.extend_from_slice(b"RIFF");
+    h.extend_from_slice(&(36 + bytes).to_le_bytes());
+    h.extend_from_slice(b"WAVEfmt ");
+    h.extend_from_slice(&16u32.to_le_bytes());
+    h.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    h.extend_from_slice(&1u16.to_le_bytes()); // mono
+    h.extend_from_slice(&rate.to_le_bytes());
+    h.extend_from_slice(&(rate * 2).to_le_bytes()); // bytes per second
+    h.extend_from_slice(&2u16.to_le_bytes()); // bytes per sample
+    h.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+    h.extend_from_slice(b"data");
+    h.extend_from_slice(&bytes.to_le_bytes());
+    h
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let data = std::fs::read("movie.mods")?; // or a .vx (VXDS) movie
+    let mut movie = MovieDecoder::new(&data)?;
+    let info = *movie.info();
+
+    let mut y4m = BufWriter::new(File::create("out.y4m")?);
+    y4m.write_all(movie.y4m_header().as_bytes())?;
+    let mut wavs = Vec::new();
+    for t in 0..info.audio_tracks {
+        let mut w = BufWriter::new(File::create(format!("out.track{t}.wav"))?);
+        w.write_all(&wav_header(info.audio_rate, 0))?; // sizes patched at the end
+        wavs.push((w, 0u32));
     }
-    Ok((y4m, tracks))
+
+    let mut frame = vec![0u8; movie.i420_frame_size()];
+    let mut audio = vec![Vec::new(); info.audio_tracks as usize];
+    while movie.decode_next(&mut audio)?.is_some() {
+        movie.write_i420(&mut frame)?;
+        y4m.write_all(b"FRAME\n")?;
+        y4m.write_all(&frame)?;
+        for ((w, bytes), samples) in wavs.iter_mut().zip(&mut audio) {
+            *bytes += 2 * samples.len() as u32;
+            for s in samples.drain(..) {
+                w.write_all(&s.to_le_bytes())?;
+            }
+        }
+    }
+    y4m.flush()?;
+    for (mut w, bytes) in wavs {
+        w.seek(SeekFrom::Start(0))?;
+        w.write_all(&wav_header(info.audio_rate, bytes))?;
+        w.flush()?;
+    }
+    Ok(())
 }
 ```
 
 ## Architecture & Golden Tests
 
-Execute the **real unmodified ARM7TDMI audio & video decoder routines** from retail Mobiclip v1 and v2 ROMs inside an ARM emulator (Unicorn) on **clean-room synthetic deterministic audio & video frames** (no copyrighted audio or video frames are committed!). Verify EVERY audio byte (v1 ADPCM + v2 FastAudio across all 4 excitation modes, unvoiced, pitched, and clamping sequences) AND EVERY decoded BGR555 video pixel (I-frame, P-frame with all partition/MV/residual/solid/literal opcodes, and Type-2 deblock post-filter) across **52 ARM7TDMI golden files** with **strict `assert_eq!` (0 tolerance)** in `tests/golden_tests.rs`.
+Execute the **real unmodified ARM7TDMI audio & video decoder routines** from retail Mobiclip v1 and v2 ROMs inside an ARM emulator (Unicorn) on **clean-room synthetic deterministic audio & video frames** (no copyrighted audio or video frames are committed!). Verify EVERY audio byte (v1 ADPCM + v2 Standard Audio across all 4 excitation modes, unvoiced, pitched, and clamping sequences) AND EVERY decoded BGR555 video pixel (I-frame, P-frame with all partition/MV/residual/solid/literal opcodes, and Type-2 deblock post-filter) across **52 ARM7TDMI golden files** with **strict `assert_eq!` (0 tolerance)** in `tests/golden_tests.rs`.
 
 The Nintendo DS decoders are checked against **real retail streams**. A ds-research harness runs the decoder machine code of retail DS games (ARM946) on their own movies, cross-checks each stream across several retail builds where more than one exists (the `N1` player ships in a single title), and stores the streams with the retail output in an **external golden corpus**. Nothing from that corpus is in this repository. `tests/corpus.rs` digests each key through [`formatkit-corpus-test`](https://crates.io/crates/formatkit-corpus-test) (a dev-dependency only). It skips unless `FORMATKIT_CORPUS_DIR` is set, and with `FORMATKIT_CORPUS_REQUIRED=1` a missing corpus fails. Run it through the bounded runner:
 
@@ -123,7 +191,7 @@ Run:
 cargo bench --bench bench_mobiclip
 ```
 
-The benchmark (`harness = false`) reports v1 ADPCM audio decode, v1 video I-frame / P-frame / Type-2 / deblock decode, and v2 `FastAudioDecoder` throughput:
+The benchmark (`harness = false`) reports v1 ADPCM audio decode, v1 video I-frame / P-frame / Type-2 / deblock decode, and v2 `StandardAudioDecoder` throughput:
 
 | Benchmark | Throughput |
 |---|---:|
@@ -132,7 +200,7 @@ The benchmark (`harness = false`) reports v1 ADPCM audio decode, v1 video I-fram
 | v1 video P-frame (skip, `240×160`) | ~114,600 fps (~4.40 GPixels/s) |
 | v1 video Type-2 (skip + deblock, `240×160`) | ~84,700 fps (~3.26 GPixels/s) |
 | v1 deblock pass (`240×160`) | ~378,900 fps (~14.55 GPixels/s) |
-| v2 `FastAudioDecoder` (512 samples/frame) | ~1.19 µs/frame (~429 MSamples/s) |
+| v2 `StandardAudioDecoder` (512 samples/frame) | ~1.19 µs/frame (~429 MSamples/s) |
 
 ## Provenance
 
