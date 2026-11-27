@@ -14,6 +14,8 @@
 
 pub mod audio;
 pub mod container;
+#[cfg(feature = "alloc")]
+pub mod movie;
 pub mod video;
 #[cfg(feature = "alloc")]
 pub mod vx2;
@@ -28,6 +30,8 @@ pub use container::{
     ModsHeader, ModsMovie, VxdsFrames, VxdsHeader, VxdsMovie, MAGIC_MODS, MAGIC_VXDS,
     VXDS_HEADER_SIZE,
 };
+#[cfg(feature = "alloc")]
+pub use movie::{MovieDecoder, MovieInfo, MovieKind};
 #[cfg(feature = "alloc")]
 pub use video::y4m_header;
 pub use video::{VxdsVideoDecoder, VXDS_UV_PLANE_SIZE, VXDS_Y_PLANE_SIZE};

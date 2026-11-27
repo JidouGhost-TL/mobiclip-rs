@@ -3,11 +3,11 @@
 [![License](https://img.shields.io/badge/license-MIT%2FApache--2.0-blue.svg)](#license)
 [![no_std](https://img.shields.io/badge/no__std-compatible-success.svg)](#features)
 
-**Pure Rust, zero-dependency, byte-exact decoder for ActImagine Mobiclip (GBA v1 Audio + BGR555 Video, GBA v2 `VXGB`/`VX++` + FastAudio, and GBA Video Containers).**
+**Pure Rust, zero-dependency decoder for ActImagine Mobiclip: GBA v1 audio + BGR555 video, GBA v2 `VXGB`/`VX++` video + audio, GBA Video containers, and Nintendo DS VX (`VXDS`) and Mobiclip (`MODS`) movies (video and every audio codec).**
 
 > **Looking for a ready-to-use GBA reverse-engineering CLI?** Explore **[gbakit](https://github.com/JidouGhost-TL/gbakit)** for corpus-wide GBA ROM scanning, audio/video extraction, and tooling across the entire gbakit ecosystem.
 
-This crate implements the **ActImagine Mobiclip GBA v1** codec found in 35 retail GBA games (188 verified streams) and **ActImagine Mobiclip GBA v2** (`VXGB` / `VX++` container, 64 MiB GBA Matrix mapper, and byte-exact **FastAudio** LPC/CELP decoder) from the 64 MiB DreamWorks *Game Boy Advance Video* cartridges, plus full generation detection across all 32 retail *Game Boy Advance Video* cartridges — with byte-exact ARM7TDMI golden tests, `no_std` support, and zero external dependencies.
+This crate implements the **ActImagine Mobiclip GBA v1** codec found in 35 retail GBA games (188 verified streams) and **ActImagine Mobiclip GBA v2** (`VXGB` / `VX++` container, 64 MiB GBA Matrix mapper, and byte-exact **FastAudio** LPC/CELP decoder) from the 64 MiB DreamWorks *Game Boy Advance Video* cartridges, plus full generation detection across all 32 retail *Game Boy Advance Video* cartridges, and the Nintendo DS libVX (`VXDS`) and libMobiclip (`MODS`) movie formats — with byte-exact ARM7TDMI golden tests, `no_std` support, and zero external dependencies.
 
 ## Features
 
@@ -57,6 +57,8 @@ This crate implements the **ActImagine Mobiclip GBA v1** codec found in 35 retai
 - **libVX video (`ds::VxdsVideoDecoder`)**: the GBA `VXGB` bitstream with the DS block-code and coded-block-pattern tables and 32-bit motion vectors, frames up to 256x192. `write_i420` gives the codec's own YUV 4:2:0 planes without colour conversion, and `ds::y4m_header` frames them as YUV4MPEG2 (`examples/ds_vx_y4m.rs`). Frame-exact against the retail `VxUnpack`: all 325 distinct `VXDS` movies of 69 retail titles, 290,488 frames; every one of the 1,798 libVX demo frames consumes exactly the bit length the encoder stored for it (`examples/ds_vx_bitgate.rs`).
 - **libMobiclip video (`ds::ModsVideoDecoder`, `alloc`)**: the `Vx2` codec of `MODS` movies. Intra frames use H.264-style 8x8/4x4 intra prediction with predicted modes, a plane-fit predictor and 8x8/4x4 integer transforms; inter frames use a 16x16-to-2x2 partition tree, median-predicted motion vectors, truncating half-pel motion compensation from up to five reference frames; residuals are run/level/last VLCs with three escape modes. `write_i420` gives the decoded planes before the player's display deblock (`examples/ds_mods_y4m.rs`), and `ds::split_mods_audio` cuts each frame's audio out after the video. Checked frame by frame against the retail `__Vx2Codec` (see the corpus tests). The retail inverse transforms clamp through a 384-byte table; when a residual overflows it the retail output depends on the bytes the game linked around that table, and this decoder clamps instead.
 
+- **Whole movies (`ds::MovieDecoder`, `alloc`)**: opens a `VXDS` or `MODS` movie by its magic and decodes it frame by frame: the video (`write_i420`, framed by `y4m_header`) and every audio track as `i16` samples, chaining video decode, audio demux and each track's codec the way the retail players do (`examples/ds_movie_export.rs` writes a `.y4m` plus one WAV per track). Checked whole-movie against the retail decoders (corpus test `ds_movie_decoder_matches_retail_tracks`): 26 retail movies (20 `MODS`, 6 `VXDS`) and their 52 tracks across all four audio codecs reproduce the retail output, 38 tracks whole and the 14 tracks of one IMA-ADPCM movie up to where the retail run stopped. The video of the 64 movies in the two video keys (25,517 frames) was also checked frame by frame through this path.
+
 ## Quickstart
 
 ```rust
@@ -82,6 +84,24 @@ fn decode_first_v2_audio_frame(rom: &[u8], offset: usize) -> mobiclip::Result<[i
     let mut pcm = [0i8; FASTAUDIO_SAMPLES_PER_FRAME];
     let _consumed = dec.decode_frame(view.fastaudio_packets(), &mut pcm)?;
     Ok(pcm)
+}
+```
+
+```rust,no_run
+use mobiclip::ds::MovieDecoder;
+
+// Nintendo DS VXDS / MODS: decode a whole movie to YUV4MPEG2 plus one i16 stream per audio track.
+fn export(movie: &[u8]) -> mobiclip::Result<(Vec<u8>, Vec<Vec<i16>>)> {
+    let mut dec = MovieDecoder::new(movie)?;
+    let mut y4m = dec.y4m_header().into_bytes();
+    let mut frame = vec![0u8; dec.i420_frame_size()];
+    let mut tracks = vec![Vec::new(); dec.info().audio_tracks as usize];
+    while dec.decode_next(&mut tracks)?.is_some() {
+        dec.write_i420(&mut frame)?;
+        y4m.extend_from_slice(b"FRAME\n");
+        y4m.extend_from_slice(&frame);
+    }
+    Ok((y4m, tracks))
 }
 ```
 
@@ -114,9 +134,9 @@ The benchmark (`harness = false`) reports v1 ADPCM audio decode, v1 video I-fram
 | v1 deblock pass (`240×160`) | ~378,900 fps (~14.55 GPixels/s) |
 | v2 `FastAudioDecoder` (512 samples/frame) | ~1.19 µs/frame (~429 MSamples/s) |
 
-## Clean-room & local-only policy
+## Provenance
 
-This crate was developed clean-room from the ActImagine Mobiclip GBA v1/v2 specifications: strictly local git history only; no remote creation, push, or crates.io publish.
+The decoders were written from our own analysis of the retail decoders' behaviour and checked against their output (above). No third-party decoder source is included or vendored, and every test input that ships in this repository is synthetic; the retail streams used for the DS goldens stay in the external corpus.
 
 ## Community & Support
 

@@ -16,7 +16,7 @@
 use formatkit_corpus_test::{corpus_root, hash_bytes, run_dir, Args, Digest};
 use mobiclip::ds::{
     decode_pcm_packet, mods_is_key_frame, split_mods_audio, split_vxds_audio, FastAudioDecoder,
-    ImaAdpcmDecoder, ModsMovie, ModsVideoDecoder, VxdsMovie, VxdsVideoDecoder,
+    ImaAdpcmDecoder, ModsMovie, ModsVideoDecoder, MovieDecoder, VxdsMovie, VxdsVideoDecoder,
     DS_SAMPLES_PER_PACKET, FAST_AUDIO_PACKET_SIZE, IMA_ADPCM_KEY_HEADER_SIZE,
     IMA_ADPCM_PACKET_SIZE, PCM_PACKET_SIZE,
 };
@@ -535,4 +535,107 @@ impl Digest for ModsVideo {
 #[test]
 fn ds_mods_video_matches_retail_decoder() {
     run_dir("mobiclip-ds-mods-video", &ModsVideo);
+}
+
+// ------------------------------------------------------------------------------------------
+// Whole movies through `ds::MovieDecoder`: video, demux and every track's decoder together.
+// `args.retail_tracks` lists, per track, the sample count and SHA-256 of the retail decoder's
+// output for that track (a prefix where the retail run stopped early); the decode must
+// reproduce it.
+
+struct Movie;
+
+fn hex_bytes(h: &str) -> Vec<u8> {
+    (0..h.len() / 2)
+        .map(|i| u8::from_str_radix(&h[2 * i..2 * i + 2], 16).unwrap_or(0))
+        .collect()
+}
+
+impl Digest for Movie {
+    fn digest(&self, bytes: &[u8], args: &Args) -> Res<Value> {
+        let mut movie = MovieDecoder::new(bytes).map_err(|e| malformed("header", e))?;
+        let info = *movie.info();
+        let mut audio = vec![Vec::new(); info.audio_tracks as usize];
+        let mut frame = vec![0u8; movie.i420_frame_size()];
+        let mut frame_digests = Vec::new();
+        let mut frames = 0usize;
+        while let Some(i) = movie
+            .decode_next(&mut audio)
+            .map_err(|e| malformed(&format!("frame {frames}"), e))?
+        {
+            movie
+                .write_i420(&mut frame)
+                .map_err(|e| malformed(&format!("frame {i} i420"), e))?;
+            frame_digests.extend_from_slice(&hex_bytes(&hash_bytes(&frame)));
+            frames += 1;
+        }
+        let retail = args
+            .get("retail_tracks")
+            .and_then(Value::as_array)
+            .ok_or_else(|| malformed("args", "missing retail_tracks"))?;
+        let mut cov = vec![
+            format!("kind:{:?}", info.kind),
+            format!("tracks:{}", info.audio_tracks),
+        ];
+        if let Some(c) = info.audio_codec {
+            cov.push(format!("audio:{}", c.id()));
+        }
+        for t in retail {
+            let track = t["track"]
+                .as_u64()
+                .ok_or_else(|| malformed("args", "track"))? as usize;
+            let n = t["samples"]
+                .as_u64()
+                .ok_or_else(|| malformed("args", "samples"))? as usize;
+            let want = t["pcm16_hash"]
+                .as_str()
+                .ok_or_else(|| malformed("args", "pcm16_hash"))?;
+            let got = audio
+                .get(track)
+                .ok_or_else(|| malformed("decode", format!("no track {track}")))?;
+            if got.len() < n {
+                return Err(malformed(
+                    "decode",
+                    format!("track {track}: {} samples, retail gave {n}", got.len()),
+                ));
+            }
+            if hash_bytes(&pcm_bytes(&got[..n])) != want {
+                return Err(malformed(
+                    "decode",
+                    format!("track {track} differs from the retail decoder"),
+                ));
+            }
+            cov.push(if got.len() == n {
+                "retail:whole-track".to_string()
+            } else {
+                "retail:prefix".to_string()
+            });
+        }
+        cov.sort();
+        cov.dedup();
+        let tracks: Vec<Value> = audio
+            .iter()
+            .map(|s| json!({"samples": s.len(), "pcm16_hash": hash_bytes(&pcm_bytes(s))}))
+            .collect();
+        Ok(json!({
+            "coverage": cov,
+            "fields": {
+                "frames": frames,
+                "width": info.width,
+                "height": info.height,
+                "fps": [info.fps_num, info.fps_den],
+                "audio_rate": info.audio_rate,
+                "tracks": tracks,
+                "retail_tracks_checked": retail.len(),
+            },
+            "file_hash": hash_bytes(bytes),
+            "frames_hash": hash_bytes(&frame_digests),
+            "y4m_header": movie.y4m_header(),
+        }))
+    }
+}
+
+#[test]
+fn ds_movie_decoder_matches_retail_tracks() {
+    run_dir("mobiclip-ds-movie", &Movie);
 }

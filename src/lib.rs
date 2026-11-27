@@ -24,6 +24,9 @@
 //!   256 `i16` samples per packet: FastAudio (`__FaCodec`, codec 2,
 //!   [`ds::FastAudioDecoder`]), IMA-ADPCM (codec 3, [`ds::ImaAdpcmDecoder`]) and PCM
 //!   (codec 4, [`ds::decode_pcm_packet`]).
+//! - **Nintendo DS video (`ds`)**: libVX `VXDS` ([`ds::VxdsVideoDecoder`]) and libMobiclip
+//!   `MODS` `Vx2` ([`ds::ModsVideoDecoder`], `alloc`) as YUV 4:2:0, and whole-movie decoding
+//!   (video, demux and every audio track) with [`ds::MovieDecoder`] (`alloc`).
 //! - **Golden tested**: decoded output is verified byte-for-byte
 //!   (`assert_eq!`, zero tolerance) against the real ARM7TDMI decoder
 //!   routines executed in an ARM emulator on clean-room synthetic inputs.

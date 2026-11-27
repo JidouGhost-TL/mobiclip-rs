@@ -547,8 +547,9 @@ mod tests {
             (32, 16, 24)
         );
         assert_eq!(m.header.fps(), 15.0);
-        let f: Vec<_> = m.frames().map(Result::unwrap).collect();
-        assert_eq!(f.len(), 2);
+        let mut it = m.frames().map(Result::unwrap);
+        let f = [it.next().unwrap(), it.next().unwrap()];
+        assert!(it.next().is_none());
         assert_eq!(f[0].payload, &[1, 2, 3, 4]);
         assert_eq!((f[1].payload, f[1].audio_packets), (&[5u8, 6][..], 2));
     }

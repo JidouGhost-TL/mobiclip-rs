@@ -1,13 +1,13 @@
 [package]
 name = "mobiclip"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2021"
 authors = ["The gbakit Authors"]
-description = "Pure Rust, zero-dependency, byte-exact decoder for ActImagine Mobiclip GBA v1/v2 audio, BGR555 video, and GBA Video containers"
+description = "Pure Rust, zero-dependency decoder for ActImagine Mobiclip: GBA v1/v2 audio and video, GBA Video containers, and Nintendo DS VX (VXDS) and Mobiclip (MODS) video and audio"
 readme = "README.md"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/jidoughost-tl/mobiclip-rs"
-keywords = ["gba", "mobiclip", "video", "adpcm", "codec"]
+keywords = ["gba", "nintendo-ds", "mobiclip", "video", "codec"]
 categories = ["multimedia::video", "multimedia::audio", "no-std"]
 
 [dependencies]
@@ -21,6 +21,22 @@ alloc = []
 formatkit-core = "=0.1.13"
 formatkit-corpus-test = "=0.1.13"
 serde_json = "1"
+
+[[example]]
+name = "ds_vx_y4m"
+required-features = ["std"]
+
+[[example]]
+name = "ds_mods_y4m"
+required-features = ["std"]
+
+[[example]]
+name = "ds_movie_export"
+required-features = ["std"]
+
+[[test]]
+name = "corpus"
+required-features = ["std"]
 
 [[bench]]
 name = "bench_mobiclip"
