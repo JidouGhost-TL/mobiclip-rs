@@ -193,7 +193,7 @@ impl<'a> MovieDecoder<'a> {
     fn new_mods(data: &'a [u8]) -> Result<Self> {
         let movie = ModsMovie::parse(data)?;
         let h = movie.header;
-        let video = Box::new(ModsVideoDecoder::for_tag(h.tag, h.width, h.height)?);
+        let video = Box::new(ModsVideoDecoder::from_header(&h)?);
         // The `N1` (MO) player opens only Standard and FastAudio movies.
         if h.tag == *b"N1" && h.audio_codec > 2 {
             return Err(Error::InvalidCodec(u32::from(h.audio_codec)));
@@ -286,9 +286,22 @@ impl<'a> MovieDecoder<'a> {
     /// `audio[track]` (tracks past `audio.len()` are decoded and dropped). Returns the frame
     /// number, or `None` after the last frame.
     ///
-    /// After an error every later call fails: the decoder state no longer matches the retail
-    /// decoder's, so later frames would not be exact. A movie whose frame records end before
-    /// the declared frame count fails with [`Error::UnexpectedEof`].
+    /// The samples are appended, so a caller streaming a long movie can drain (`clear`)
+    /// each `audio[track]` after every call.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::OutsideRetailClampTable`] with the frame number when a `MODS` frame
+    ///   reconstructs a sample outside the retail clamp table: the retail output is undefined
+    ///   there, so the frame is refused instead of guessed. That frame's audio is not
+    ///   returned.
+    /// - [`Error::UnexpectedEof`] when the frame records end before the declared frame count.
+    /// - Other variants for corrupt frames or audio packets.
+    ///
+    /// After any error the decoder is latched: every later call fails with
+    /// [`Error::CorruptedData`] (the reference frames and audio state no longer match the
+    /// retail decoder's, so later frames would not be exact). [`Self::write_i420`] still
+    /// writes the last frame that decoded without error.
     pub fn decode_next(&mut self, audio: &mut [Vec<i16>]) -> Result<Option<u32>> {
         if self.failed {
             return Err(Error::CorruptedData(
@@ -352,7 +365,12 @@ impl<'a> MovieDecoder<'a> {
                     return Ok(None);
                 };
                 let f = f?;
-                let bits = video.decode_frame_payload(f.payload)?;
+                let bits = video.decode_frame_payload(f.payload).map_err(|e| match e {
+                    Error::OutsideRetailClampTable { .. } => {
+                        Error::OutsideRetailClampTable { frame: f.index }
+                    }
+                    e => e,
+                })?;
                 if movie.header.audio_codec != 0 {
                     split_mods_audio(&movie.header, f.payload, bits, f.audio_packets, &mut sink)?;
                 }

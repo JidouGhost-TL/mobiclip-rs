@@ -7,7 +7,7 @@
 //! Advance Video* cartridges.
 //!
 //! ## Features
-//! - **Zero dependencies**, `#![deny(unsafe_code)]`, `no_std` compatible
+//! - **Zero dependencies**, `#![forbid(unsafe_code)]`, `no_std` compatible
 //!   (`std`/`alloc` are optional cargo features).
 //! - **Mobiclip GBA v1**: 32-byte little-endian stream header, zero-allocation
 //!   [`MobiclipStreamView`] frame tables, ROM stream scanner, bit-exact 2-bit
@@ -48,7 +48,8 @@
 //! ```
 
 #![cfg_attr(not(feature = "std"), no_std)]
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
 
 #[cfg(feature = "alloc")]
 extern crate alloc;

@@ -178,3 +178,49 @@ fn vx_decoders_build_on_a_small_stack() {
         .join()
         .unwrap();
 }
+
+/// A synthetic 16x16 `N3` intra frame (random bytes) that decodes.
+const VX2_OK_FRAME: [u8; 8] = [0xf1, 0xcf, 0x7e, 0x64, 0x09, 0x85, 0x42, 0x84];
+/// A synthetic 16x16 `N3` intra frame (random bytes) whose reconstruction leaves the retail
+/// clamp table.
+const VX2_CLAMP_FRAME: [u8; 8] = [0x93, 0xf8, 0xf4, 0x71, 0x70, 0xd3, 0xb8, 0x9a];
+
+fn mods_movie(payloads: &[&[u8]]) -> Vec<u8> {
+    let mut d = mods_header(b"N3", payloads.len() as u32, 16, 16);
+    for p in payloads {
+        d.extend(0u16.to_le_bytes());
+        d.extend(((p.len() / 4) as u16).to_le_bytes());
+        d.extend_from_slice(p);
+    }
+    d
+}
+
+/// The clamp-table refusal is its own error and names the frame; the decoder is latched
+/// after it and still shows the last good frame.
+#[test]
+fn clamp_refusal_names_the_frame_and_latches() {
+    let d = mods_movie(&[&VX2_OK_FRAME, &VX2_CLAMP_FRAME, &VX2_OK_FRAME]);
+    let mut m = MovieDecoder::new(&d).unwrap();
+    let mut good = vec![0u8; m.i420_frame_size()];
+    assert_eq!(m.decode_next(&mut []), Ok(Some(0)));
+    m.write_i420(&mut good).unwrap();
+    assert_eq!(
+        m.decode_next(&mut []),
+        Err(Error::OutsideRetailClampTable { frame: 1 })
+    );
+    assert!(matches!(
+        m.decode_next(&mut []),
+        Err(Error::CorruptedData(_))
+    ));
+    let mut after = vec![0u8; m.i420_frame_size()];
+    m.write_i420(&mut after).unwrap();
+    assert_eq!(after, good);
+
+    let mut v = ModsVideoDecoder::from_header(&ModsHeader::parse(&d).unwrap()).unwrap();
+    assert!(v.decode_frame_payload(&VX2_OK_FRAME).is_ok());
+    assert!(v.decode_frame_payload(&VX2_OK_FRAME).is_ok());
+    assert_eq!(
+        v.decode_frame_payload(&VX2_CLAMP_FRAME),
+        Err(Error::OutsideRetailClampTable { frame: 2 })
+    );
+}

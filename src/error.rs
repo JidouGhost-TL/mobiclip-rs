@@ -25,6 +25,16 @@ pub enum Error {
     InvalidFrameIndex(u32),
     /// Corrupted or unsupported stream data.
     CorruptedData(&'static str),
+    /// A `MODS` (`Vx2`) frame reconstructs a sample outside the retail decoder's clamp table.
+    /// The retail decoder reads whatever the game linked next to that table there, so its
+    /// output is undefined and this crate refuses the frame instead of guessing. The stream is
+    /// not necessarily corrupt: two retail streams hit this.
+    OutsideRetailClampTable {
+        /// The refused frame's 0-based number: the movie frame number from
+        /// `ds::MovieDecoder`, or the count of payloads decoded before it from
+        /// `ds::ModsVideoDecoder`.
+        frame: u32,
+    },
 }
 
 impl fmt::Display for Error {
@@ -41,6 +51,11 @@ impl fmt::Display for Error {
             Self::InvalidCodec(id) => write!(f, "Unsupported Mobiclip audio codec id {id}"),
             Self::InvalidFrameIndex(i) => write!(f, "Invalid Mobiclip frame index {i}"),
             Self::CorruptedData(msg) => write!(f, "Corrupted Mobiclip data: {msg}"),
+            Self::OutsideRetailClampTable { frame } => write!(
+                f,
+                "Mobiclip frame {frame} reconstructs a sample outside the retail clamp table \
+                 (retail output undefined)"
+            ),
         }
     }
 }

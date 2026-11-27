@@ -23,8 +23,8 @@
 //!   tables, the predictors, the transforms and the motion compensation are identical.
 //!
 //! A reconstructed sample outside the build's clamp table makes the retail decoder read
-//! whatever bytes the game linked next to that table; this decoder returns an error there
-//! instead of guessing.
+//! whatever bytes the game linked next to that table; this decoder refuses the frame there
+//! with [`Error::OutsideRetailClampTable`] instead of guessing.
 //!
 //! The frame buffers keep the retail layout: a 256-byte row stride, Cb in bytes `0..128` and Cr
 //! in bytes `128..256` of each chroma row. The deblocking filter is a display post-process
@@ -33,6 +33,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
+use super::container::ModsHeader;
 use crate::error::{Error, Result};
 use crate::v2::video::VxgbBitReader;
 
@@ -148,6 +149,8 @@ pub struct ModsVideoDecoder {
     part: &'static [PartVlc; 16],
     /// The retail clamp table's index range: `lo..hi`.
     clip: (i32, i32),
+    /// Payloads given to `decode_frame_payload` so far.
+    frame: u32,
 }
 
 #[inline]
@@ -176,13 +179,25 @@ fn wr4(p: &mut [u8], i: usize, v: [i32; 4]) -> Result<()> {
 
 impl ModsVideoDecoder {
     /// Decoder for `N2` / `N3` movies of `width` x `height` frames (multiples of 16, width up
-    /// to 256). See [`Self::for_tag`] for other tags.
+    /// to 256, height up to 192). See [`Self::for_tag`] for other tags.
+    #[deprecated(
+        since = "0.2.1",
+        note = "assumes the N3 codec build, which decodes N1 movies wrongly; use `from_header` or `for_tag`"
+    )]
     pub fn new(width: u32, height: u32) -> Result<Self> {
         Self::for_tag(*b"N3", width, height)
     }
 
-    /// Decoder for a movie with the `MODS` header tag `tag` (`N1`, `N2` or `N3`). Any other tag
-    /// is refused with [`Error::InvalidHeader`].
+    /// Decoder for the movie described by `header`: the codec build of its tag and its frame
+    /// size (see [`Self::for_tag`]).
+    pub fn from_header(header: &ModsHeader) -> Result<Self> {
+        Self::for_tag(header.tag, header.width, header.height)
+    }
+
+    /// Decoder for a movie with the `MODS` header tag `tag` (`N1`, `N2` or `N3`) and
+    /// `width` x `height` frames (multiples of 16, width up to 256, height up to 192). Any
+    /// other tag is refused with [`Error::InvalidHeader`], other sizes with
+    /// [`Error::InvalidDimensions`].
     pub fn for_tag(tag: [u8; 2], width: u32, height: u32) -> Result<Self> {
         let (part, clip) = match &tag {
             b"N1" => (&PART_N1, (-32, 288)),
@@ -226,6 +241,7 @@ impl ModsVideoDecoder {
             intra_flag: false,
             part,
             clip,
+            frame: 0,
         })
     }
 
@@ -256,7 +272,22 @@ impl ModsVideoDecoder {
     }
 
     /// Decode the video of one `MODS` frame payload; returns the video length in bits.
+    ///
+    /// A frame whose reconstruction leaves the retail clamp table is refused with
+    /// [`Error::OutsideRetailClampTable`], numbered by the payloads this decoder was given
+    /// before it. After any error the frame being decoded is partly written and stays in the
+    /// reference ring, so later frames decoded against it are not exact; stop decoding the
+    /// stream ([`crate::ds::MovieDecoder`] does).
     pub fn decode_frame_payload(&mut self, payload: &[u8]) -> Result<usize> {
+        let frame = self.frame;
+        self.frame = frame.saturating_add(1);
+        self.decode_payload(payload).map_err(|e| match e {
+            Error::OutsideRetailClampTable { .. } => Error::OutsideRetailClampTable { frame },
+            e => e,
+        })
+    }
+
+    fn decode_payload(&mut self, payload: &[u8]) -> Result<usize> {
         let mut br = VxgbBitReader::new(payload)?;
         if br.read_bits(1)? == 1 {
             self.decode_intra(&mut br)?;
@@ -1023,9 +1054,8 @@ fn bilinear(p: &mut [u8], b: usize, n: usize, s: i32) -> Result<()> {
 #[inline]
 fn clamp_px(v: i32, clip: (i32, i32)) -> Result<u8> {
     if v < clip.0 || v >= clip.1 {
-        return Err(Error::CorruptedData(
-            "vx2 sample outside the retail clamp table (retail output undefined)",
-        ));
+        // the frame number is filled in by `decode_frame_payload`
+        return Err(Error::OutsideRetailClampTable { frame: 0 });
     }
     Ok(v.clamp(0, 255) as u8)
 }
@@ -1166,7 +1196,10 @@ mod tests {
             assert_eq!(clamp_px(lo, clip), Ok(0));
             assert_eq!(clamp_px(hi, clip), Ok(255));
             assert_eq!(clamp_px(100, clip), Ok(100));
-            assert!(clamp_px(lo - 1, clip).is_err());
+            assert_eq!(
+                clamp_px(lo - 1, clip),
+                Err(Error::OutsideRetailClampTable { frame: 0 })
+            );
             assert!(clamp_px(hi + 1, clip).is_err());
         }
     }
