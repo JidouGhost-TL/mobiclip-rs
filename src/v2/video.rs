@@ -245,15 +245,12 @@ impl<'a> VxgbBitReader<'a> {
     /// returning the zero count (`<= max_zeros`).
     #[inline]
     pub(crate) fn read_leading_zeros_then_one(&mut self, max_zeros: u8) -> Result<u8> {
-        let mut k = 0u8;
-        while (self.buf >> 31) == 0 {
-            self.buf <<= 1;
-            k += 1;
-            if k > max_zeros {
-                return Err(Error::CorruptedData("bitstream zero run overflow"));
-            }
+        let lz = self.buf.leading_zeros();
+        if lz > u32::from(max_zeros) {
+            return Err(Error::CorruptedData("bitstream zero run overflow"));
         }
-        self.buf <<= 1;
+        let k = lz as u8;
+        self.buf <<= lz + 1;
         self.cnt -= (k as i32) + 1;
         if self.cnt < 0 {
             self.refill();
@@ -443,12 +440,18 @@ impl<
         for r in 0..h {
             out[r * w..r * w + w].copy_from_slice(&y[r * VXGB_Y_STRIDE..r * VXGB_Y_STRIDE + w]);
         }
-        let (u_base, v_base) = (w * h, w * h + cw * ch);
-        for r in 0..ch {
-            let row = &uv[r * VXGB_UV_STRIDE..r * VXGB_UV_STRIDE + w];
-            for c in 0..cw {
-                out[u_base + r * cw + c] = row[2 * c];
-                out[v_base + r * cw + c] = row[2 * c + 1];
+        let (u_out, v_out) = out[w * h..w * h + 2 * cw * ch].split_at_mut(cw * ch);
+        let (rows, _) = uv.as_chunks::<VXGB_UV_STRIDE>();
+        for ((row, u), v) in rows
+            .iter()
+            .take(ch)
+            .zip(u_out.chunks_exact_mut(cw))
+            .zip(v_out.chunks_exact_mut(cw))
+        {
+            let (pairs, _) = row[..w].as_chunks::<2>();
+            for ((pair, u), v) in pairs.iter().zip(u).zip(v) {
+                *u = pair[0];
+                *v = pair[1];
             }
         }
         Ok(())
@@ -677,25 +680,10 @@ impl<
             return Err(Error::CorruptedData("motion vector out of bounds"));
         }
 
-        let mut sy = sy0 as usize;
-        let mut dy = self.y_off;
-        for _ in 0..h {
-            for x in 0..w {
-                self.fb_y[dst_slot][dy + x] = self.fb_y[ref_slot][sy + x];
-            }
-            sy += VXGB_Y_STRIDE;
-            dy += VXGB_Y_STRIDE;
-        }
-
-        let mut suv = suv0 as usize;
-        let mut duv = self.uv_off;
-        for _ in 0..(h / 2) {
-            for x in 0..w {
-                self.fb_uv[dst_slot][duv + x] = self.fb_uv[ref_slot][suv + x];
-            }
-            suv += VXGB_UV_STRIDE;
-            duv += VXGB_UV_STRIDE;
-        }
+        let (src, dst) = two_slots(&mut self.fb_y, ref_slot, dst_slot)?;
+        copy_rows(&src[..], &mut dst[..], sy0 as usize, self.y_off, w, h);
+        let (src, dst) = two_slots(&mut self.fb_uv, ref_slot, dst_slot)?;
+        copy_rows(&src[..], &mut dst[..], suv0 as usize, self.uv_off, w, h / 2);
         Ok(())
     }
 
@@ -722,30 +710,27 @@ impl<
             return Err(Error::CorruptedData("abs motion vector out of bounds"));
         }
 
-        let mut sy = sy0 as usize;
-        let mut dy = self.y_off;
-        for _ in 0..h {
-            for x in 0..w {
-                self.fb_y[dst_slot][dy + x] =
-                    clamp_u8((self.fb_y[ref_slot][sy + x] as i32) + dy_val);
+        let (src, dst) = two_slots(&mut self.fb_y, ref_slot, dst_slot)?;
+        let (sy, dy) = (sy0 as usize, self.y_off);
+        for r in 0..h {
+            let o = r * VXGB_Y_STRIDE;
+            for (d, &s) in dst[dy + o..dy + o + w]
+                .iter_mut()
+                .zip(&src[sy + o..sy + o + w])
+            {
+                *d = clamp_u8(s as i32 + dy_val);
             }
-            sy += VXGB_Y_STRIDE;
-            dy += VXGB_Y_STRIDE;
         }
-
-        let mut suv = suv0 as usize;
-        let mut duv = self.uv_off;
-        for _ in 0..(h / 2) {
-            let mut x = 0;
-            while x < w {
-                self.fb_uv[dst_slot][duv + x] =
-                    clamp_u8((self.fb_uv[ref_slot][suv + x] as i32) + du_val);
-                self.fb_uv[dst_slot][duv + x + 1] =
-                    clamp_u8((self.fb_uv[ref_slot][suv + x + 1] as i32) + dv_val);
-                x += 2;
+        let (src, dst) = two_slots(&mut self.fb_uv, ref_slot, dst_slot)?;
+        let (suv, duv) = (suv0 as usize, self.uv_off);
+        for r in 0..(h / 2) {
+            let o = r * VXGB_UV_STRIDE;
+            let (d, _) = dst[duv + o..duv + o + w].as_chunks_mut::<2>();
+            let (s, _) = src[suv + o..suv + o + w].as_chunks::<2>();
+            for (d, s) in d.iter_mut().zip(s) {
+                d[0] = clamp_u8(s[0] as i32 + du_val);
+                d[1] = clamp_u8(s[1] as i32 + dv_val);
             }
-            suv += VXGB_UV_STRIDE;
-            duv += VXGB_UV_STRIDE;
         }
         Ok(())
     }
@@ -1468,6 +1453,42 @@ impl<
             }
         }
         Ok(())
+    }
+}
+
+/// Copy `h` rows of `w` bytes (256-byte stride); constant widths become fixed-size moves.
+#[inline]
+fn copy_rows(src: &[u8], dst: &mut [u8], s: usize, d: usize, w: usize, h: usize) {
+    #[inline(always)]
+    fn rows(src: &[u8], dst: &mut [u8], s: usize, d: usize, w: usize, h: usize) {
+        for r in 0..h {
+            let o = r * VXGB_Y_STRIDE;
+            dst[d + o..d + o + w].copy_from_slice(&src[s + o..s + o + w]);
+        }
+    }
+    match w {
+        16 => rows(src, dst, s, d, 16, h),
+        8 => rows(src, dst, s, d, 8, h),
+        4 => rows(src, dst, s, d, 4, h),
+        2 => rows(src, dst, s, d, 2, h),
+        _ => rows(src, dst, s, d, w, h),
+    }
+}
+
+/// Borrow ring slot `src` shared and slot `dst` mutably (they always differ: the
+/// reference is 1..=3 frames behind the destination).
+#[inline]
+fn two_slots<T>(a: &mut [T; 4], src: usize, dst: usize) -> Result<(&T, &mut T)> {
+    if src < dst {
+        let (l, r) = a.split_at_mut(dst);
+        Ok((&l[src], &mut r[0]))
+    } else if src > dst {
+        let (l, r) = a.split_at_mut(src);
+        Ok((&r[0], &mut l[dst]))
+    } else {
+        Err(Error::CorruptedData(
+            "reference frame is the destination frame",
+        ))
     }
 }
 

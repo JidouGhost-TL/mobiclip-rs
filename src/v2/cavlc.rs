@@ -491,8 +491,39 @@ const RUN_BEFORE_TABLES: [&[VlcEntry]; 6] = [
     RUN_BEFORE_6,
 ];
 
+/// 9-bit first-level lookup for a prefix-free table: `len | val << 8` for codes of up to 9
+/// bits, 0 where the code is longer (those fall back to the scan).
+const fn lut9(table: &[VlcEntry]) -> [u16; 512] {
+    let mut out = [0u16; 512];
+    let mut i = 0;
+    while i < table.len() {
+        let en = table[i];
+        if en.len <= 9 {
+            let span = 1usize << (9 - en.len);
+            let start = (en.code as usize) << (9 - en.len);
+            let mut j = 0;
+            while j < span {
+                out[start + j] = en.len as u16 | ((en.val as u16) << 8);
+                j += 1;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
 #[inline]
-fn match_vlc(br: &mut VxgbBitReader<'_>, table: &[VlcEntry], err_msg: &'static str) -> Result<u8> {
+fn match_vlc(
+    br: &mut VxgbBitReader<'_>,
+    lut: &[u16; 512],
+    table: &[VlcEntry],
+    err_msg: &'static str,
+) -> Result<u8> {
+    let hit = lut[br.peek_bits(9) as usize];
+    if hit != 0 {
+        br.skip_bits((hit & 0x1f) as u8)?;
+        return Ok((hit >> 8) as u8);
+    }
     let peek16 = br.peek_bits(16) as u16;
     for entry in table {
         if (peek16 >> (16 - entry.len)) == entry.code {
@@ -502,6 +533,30 @@ fn match_vlc(br: &mut VxgbBitReader<'_>, table: &[VlcEntry], err_msg: &'static s
     }
     Err(Error::CorruptedData(err_msg))
 }
+
+static COEFF_TOKEN_LUT: [[u16; 512]; 3] = [
+    lut9(&COEFF_TOKEN_VLC0),
+    lut9(&COEFF_TOKEN_VLC1),
+    lut9(&COEFF_TOKEN_VLC2),
+];
+static TOTAL_ZEROS_LUT: [[u16; 512]; 15] = {
+    let mut o = [[0u16; 512]; 15];
+    let mut i = 0;
+    while i < 15 {
+        o[i] = lut9(TOTAL_ZEROS_TABLES[i]);
+        i += 1;
+    }
+    o
+};
+static RUN_BEFORE_LUT: [[u16; 512]; 6] = {
+    let mut o = [[0u16; 512]; 6];
+    let mut i = 0;
+    while i < 6 {
+        o[i] = lut9(RUN_BEFORE_TABLES[i]);
+        i += 1;
+    }
+    o
+};
 
 /// Decode H.264 `coeff_token` (`Table 9-5`), returning `(total_coeff, trailing_ones)`.
 pub fn decode_coeff_token(br: &mut VxgbBitReader<'_>, nc: u8) -> Result<(u8, u8)> {
@@ -514,12 +569,12 @@ pub fn decode_coeff_token(br: &mut VxgbBitReader<'_>, nc: u8) -> Result<(u8, u8)
         }
         return Ok((tc, t1));
     }
-    let table: &[VlcEntry] = match nc {
-        0..=1 => &COEFF_TOKEN_VLC0,
-        2..=3 => &COEFF_TOKEN_VLC1,
-        _ => &COEFF_TOKEN_VLC2,
+    let (lut, table): (&[u16; 512], &[VlcEntry]) = match nc {
+        0..=1 => (&COEFF_TOKEN_LUT[0], &COEFF_TOKEN_VLC0),
+        2..=3 => (&COEFF_TOKEN_LUT[1], &COEFF_TOKEN_VLC1),
+        _ => (&COEFF_TOKEN_LUT[2], &COEFF_TOKEN_VLC2),
     };
-    let val = match_vlc(br, table, "invalid cavlc coeff_token")?;
+    let val = match_vlc(br, lut, table, "invalid cavlc coeff_token")?;
     Ok((val >> 2, val & 3))
 }
 
@@ -530,6 +585,7 @@ pub fn decode_total_zeros(br: &mut VxgbBitReader<'_>, total_coeff: u8) -> Result
     }
     match_vlc(
         br,
+        &TOTAL_ZEROS_LUT[(total_coeff - 1) as usize],
         TOTAL_ZEROS_TABLES[(total_coeff - 1) as usize],
         "invalid cavlc total_zeros",
     )
@@ -557,6 +613,7 @@ pub fn decode_run_before(br: &mut VxgbBitReader<'_>, zeros_left: u8) -> Result<u
     }
     match_vlc(
         br,
+        &RUN_BEFORE_LUT[(zeros_left - 1) as usize],
         RUN_BEFORE_TABLES[(zeros_left - 1) as usize],
         "invalid cavlc run_before",
     )

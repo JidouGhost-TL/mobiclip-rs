@@ -754,27 +754,50 @@ fn mc_plane(
         ));
     }
     let s = src as usize;
-    for y in 0..h {
-        let d = dst + y * STRIDE;
-        if d + w > p.len() {
-            return Err(Error::CorruptedData("vx2 writes past the frame buffer"));
-        }
-        for x in 0..w {
-            let a = s + y * STRIDE + x;
-            let v = match (hx, hy) {
-                (false, false) => r[a],
-                (true, false) => (r[a] >> 1) + (r[a + 1] >> 1),
-                (false, true) => (r[a] >> 1) + (r[a + STRIDE] >> 1),
-                (true, true) => {
-                    let t = ((r[a] >> 1) + (r[a + 1] >> 1)) >> 1;
-                    let u = ((r[a + STRIDE] >> 1) + (r[a + STRIDE + 1] >> 1)) >> 1;
-                    t + u
-                }
-            };
-            p[d + x] = v;
-        }
+    if dst + (h - 1) * STRIDE + w > p.len() {
+        return Err(Error::CorruptedData("vx2 writes past the frame buffer"));
+    }
+    // constant widths let the row loops unroll into fixed-size moves
+    match w {
+        16 => mc_rows(r, p, s, dst, 16, h, hx, hy),
+        8 => mc_rows(r, p, s, dst, 8, h, hx, hy),
+        4 => mc_rows(r, p, s, dst, 4, h, hx, hy),
+        2 => mc_rows(r, p, s, dst, 2, h, hx, hy),
+        _ => mc_rows(r, p, s, dst, w, h, hx, hy),
     }
     Ok(())
+}
+
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn mc_rows(r: &[u8], p: &mut [u8], s: usize, dst: usize, w: usize, h: usize, hx: bool, hy: bool) {
+    for y in 0..h {
+        let d = &mut p[dst + y * STRIDE..dst + y * STRIDE + w];
+        let a = s + y * STRIDE;
+        match (hx, hy) {
+            (false, false) => d.copy_from_slice(&r[a..a + w]),
+            (true, false) => {
+                for ((o, &x0), &x1) in d.iter_mut().zip(&r[a..a + w]).zip(&r[a + 1..a + 1 + w]) {
+                    *o = (x0 >> 1) + (x1 >> 1);
+                }
+            }
+            (false, true) => {
+                let b = a + STRIDE;
+                for ((o, &x0), &x1) in d.iter_mut().zip(&r[a..a + w]).zip(&r[b..b + w]) {
+                    *o = (x0 >> 1) + (x1 >> 1);
+                }
+            }
+            (true, true) => {
+                let b = a + STRIDE;
+                let (r0, r1) = (&r[a..a + w + 1], &r[b..b + w + 1]);
+                for (x, o) in d.iter_mut().enumerate() {
+                    let t = ((r0[x] >> 1) + (r0[x + 1] >> 1)) >> 1;
+                    let u = ((r1[x] >> 1) + (r1[x + 1] >> 1)) >> 1;
+                    *o = t + u;
+                }
+            }
+        }
+    }
 }
 
 // ------------------------------------------------------------------------------------------
@@ -1036,11 +1059,33 @@ fn idct8_1d(d: [i32; 8]) -> [i32; 8] {
     ]
 }
 
+/// DC-only block: both 1-D passes of `[x, 0, ..]` give `x` everywhere, so every sample gets
+/// `(c[0] + 32) >> 6` (the same arithmetic as the full transform).
+fn dc_add<const N: usize>(dc: i32, p: &mut [u8], b: usize, clip: (i32, i32)) -> Result<()> {
+    let d = (dc + 32) >> 6;
+    for k in 0..N {
+        let r = b + k * STRIDE;
+        let px = p
+            .get_mut(r..r + N)
+            .ok_or(Error::CorruptedData("vx2 writes past the frame buffer"))?;
+        for v in px {
+            *v = clamp_px(i32::from(*v) + d, clip)?;
+        }
+    }
+    Ok(())
+}
+
 fn idct8_add(c: &[i32; 64], p: &mut [u8], b: usize, clip: (i32, i32)) -> Result<()> {
+    if c[1..].iter().all(|&x| x == 0) {
+        return dc_add::<8>(c[0], p, b, clip);
+    }
     let mut tmp = [[0i32; 8]; 8];
     for i in 0..8 {
         let mut row = [0i32; 8];
         row.copy_from_slice(&c[i * 8..i * 8 + 8]);
+        if i != 0 && row == [0; 8] {
+            continue;
+        }
         if i == 0 {
             row[0] += 32;
         }
@@ -1071,6 +1116,9 @@ fn idct4_1d(d: [i32; 4]) -> [i32; 4] {
 }
 
 fn idct4_add(c: &[i32; 64], p: &mut [u8], b: usize, clip: (i32, i32)) -> Result<()> {
+    if c[1..16].iter().all(|&x| x == 0) {
+        return dc_add::<4>(c[0], p, b, clip);
+    }
     let mut tmp = [[0i32; 4]; 4];
     for i in 0..4 {
         let mut row = [c[i * 4], c[i * 4 + 1], c[i * 4 + 2], c[i * 4 + 3]];
