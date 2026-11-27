@@ -288,14 +288,36 @@ impl<'a> VxgbBitReader<'a> {
     }
 }
 
+/// The 4-slot frame ring of one plane. With `alloc` it lives on the heap, so building a
+/// decoder (or [`VxVideoCore::new_boxed`]) never puts the ring (about 288 KiB for `VXDS`) on
+/// the stack; without `alloc` it is inline.
+#[cfg(feature = "alloc")]
+type Ring<const N: usize> = alloc::boxed::Box<[[u8; N]; 4]>;
+#[cfg(not(feature = "alloc"))]
+type Ring<const N: usize> = [[u8; N]; 4];
+
+#[cfg(feature = "alloc")]
+fn new_ring<const N: usize>(fill: u8) -> Result<Ring<N>> {
+    alloc::vec![[fill; N]; 4]
+        .into_boxed_slice()
+        .try_into()
+        .map_err(|_| Error::CorruptedData("frame ring allocation"))
+}
+
+#[cfg(not(feature = "alloc"))]
+fn new_ring<const N: usize>(fill: u8) -> Result<Ring<N>> {
+    Ok([[fill; N]; 4])
+}
+
 /// Generic core of the VX-family video decoder (GBA `VXGB` and DS `VXDS` share the bitstream),
 /// sized by its const parameters: Y / interleaved-UV plane bytes, the neighbour context grids and
 /// the maximum frame height. Use [`VxgbVideoDecoder`] or [`crate::ds::VxdsVideoDecoder`].
 ///
-/// Holds the 4-framebuffer YUV420 ring (`4 × 60 KiB`) and macroblock neighbor
-/// context grids (`luma_nz`, `chroma_nz`, `mv_buf`). Completely `no_std`
-/// compatible with zero heap allocation; use [`Self::new_boxed`] when `alloc`
-/// is enabled to allocate on the heap.
+/// Holds the 4-framebuffer YUV420 ring and macroblock neighbor context grids
+/// (`luma_nz`, `chroma_nz`, `mv_buf`). With the `alloc` feature the ring is
+/// heap-allocated, so the decoder itself is a few KiB; without `alloc` it is
+/// completely `no_std` with zero heap allocation and the ring is inline (about
+/// 240 KiB for `VXGB`, 288 KiB for `VXDS`).
 pub struct VxVideoCore<
     const Y: usize,
     const UV: usize,
@@ -308,8 +330,8 @@ pub struct VxVideoCore<
     width: u32,
     height: u32,
     q_scales: [i32; 8],
-    fb_y: [[u8; Y]; 4],
-    fb_uv: [[u8; UV]; 4],
+    fb_y: Ring<Y>,
+    fb_uv: Ring<UV>,
     ref_idx: usize,
     dst_idx: usize,
     luma_nz: [u8; LNZ],
@@ -332,11 +354,14 @@ impl<
         const DS: bool,
     > VxVideoCore<Y, UV, LNZ, CNZ, MV, MAXH, DS>
 {
-    /// Create a new `VXGB` video decoder for the given dimensions and header
-    /// `quant_param` (`32` for `MSKE`/`M2SE`, `34` for `MSAE`).
+    /// Create a new VX video decoder for the given dimensions and header
+    /// `quant_param` (`VXGB`: `32` for `MSKE`/`M2SE`, `34` for `MSAE`; `VXDS`:
+    /// the header's quantizer field).
     ///
-    /// `width` must be a multiple of 16 in `16..=256` and `height` must be a
-    /// multiple of 16 in `16..=160`.
+    /// `width` must be a multiple of 16 in `16..=256` and `height` a multiple of
+    /// 16 in `16..=MAXH` (160 for [`VxgbVideoDecoder`], 192 for
+    /// [`crate::ds::VxdsVideoDecoder`]). With `alloc` the frame ring is
+    /// heap-allocated (see the type docs).
     pub fn new(width: u32, height: u32, quant_param: u32) -> Result<Self> {
         if !(16..=256).contains(&width)
             || !width.is_multiple_of(16)
@@ -350,8 +375,8 @@ impl<
             width,
             height,
             q_scales,
-            fb_y: [[0u8; Y]; 4],
-            fb_uv: [[0x80u8; UV]; 4],
+            fb_y: new_ring(0x00)?,
+            fb_uv: new_ring(0x80)?,
             ref_idx: 2,
             dst_idx: 3,
             luma_nz: [0u8; LNZ],
@@ -365,8 +390,8 @@ impl<
         })
     }
 
-    /// Heap-allocate a [`VxgbVideoDecoder`] (convenience helper to avoid
-    /// placing the ~244 KiB ring buffers on small thread stacks).
+    /// Heap-allocate the decoder. The frame ring is on the heap under `alloc`
+    /// anyway (see [`Self::new`]); this also boxes the few KiB of context grids.
     #[cfg(feature = "alloc")]
     pub fn new_boxed(width: u32, height: u32, quant_param: u32) -> Result<alloc::boxed::Box<Self>> {
         Ok(alloc::boxed::Box::new(Self::new(
@@ -384,10 +409,10 @@ impl<
     /// Reset all 4 framebuffers and neighbor context grids to their initial
     /// stream-open state (Y = `0x00`, UV = `0x80`, ring indices reset).
     pub fn reset(&mut self) {
-        for plane in &mut self.fb_y {
+        for plane in self.fb_y.iter_mut() {
             plane.fill(0x00);
         }
-        for plane in &mut self.fb_uv {
+        for plane in self.fb_uv.iter_mut() {
             plane.fill(0x80);
         }
         self.luma_nz.fill(0);

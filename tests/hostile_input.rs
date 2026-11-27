@@ -159,3 +159,22 @@ fn vx2_bilinear_out_of_range_is_settled() {
 fn adpcm_vec_checks_the_payload_first() {
     assert!(mobiclip::decode_adpcm2_channel_vec(&[0, 0, 0, 0], u32::MAX).is_err());
 }
+
+/// R3: the VX frame ring (about 288 KiB for `VXDS`) was built on the stack and then moved into
+/// a `Box`; `MovieDecoder::new` needed about 2 MiB of stack in debug builds and 320 KiB in
+/// release. With `alloc` the ring is on the heap, so both fit a 256 KiB thread.
+#[test]
+fn vx_decoders_build_on_a_small_stack() {
+    let d = vxds_movie(256, 192, 0, 1, &[&PX_AT_FRAME]);
+    std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(move || {
+            let m = MovieDecoder::new(&d).unwrap();
+            assert_eq!(m.info().height, 192);
+            assert!(VxdsVideoDecoder::new_boxed(256, 192, 0).is_ok());
+            assert!(mobiclip::VxgbVideoDecoder::new_boxed(256, 160, 32).is_ok());
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
