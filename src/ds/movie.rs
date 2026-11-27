@@ -175,7 +175,11 @@ impl<'a> MovieDecoder<'a> {
     fn new_mods(data: &'a [u8]) -> Result<Self> {
         let movie = ModsMovie::parse(data)?;
         let h = movie.header;
-        let video = Box::new(ModsVideoDecoder::new(h.width, h.height)?);
+        let video = Box::new(ModsVideoDecoder::for_tag(h.tag, h.width, h.height)?);
+        // The `N1` (MO) player opens only Standard and FastAudio movies.
+        if h.tag == *b"N1" && h.audio_codec > 2 {
+            return Err(Error::InvalidCodec(u32::from(h.audio_codec)));
+        }
         let codec = match h.audio_codec {
             0 => None,
             c => Some(AudioCodec::from_id(c)?),

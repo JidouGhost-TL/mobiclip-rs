@@ -13,6 +13,19 @@
 //! - residuals: run/level/last VLCs with three escape modes, dequantised by H.264-style
 //!   per-quantizer scales.
 //!
+//! Two builds of the codec exist, told apart by the `MODS` tag (see [`ModsVideoDecoder::for_tag`]):
+//!
+//! - `N2` / `N3`: libMobiclip 1.0RC2 .. 1.2.2, the player in nearly every retail title;
+//! - `N1`: the early `MO` player. Its codec is the same machine code with two differences,
+//!   both read from the retail build: other inter block-type codes (the partition tree, the
+//!   types and the code lengths' roles are unchanged) and a narrower reconstruction clamp
+//!   table (index -32..288 instead of -64..320). The run/level tables, the coded-block-pattern
+//!   tables, the predictors, the transforms and the motion compensation are identical.
+//!
+//! A reconstructed sample outside the build's clamp table makes the retail decoder read
+//! whatever bytes the game linked next to that table; this decoder returns an error there
+//! instead of guessing.
+//!
 //! The frame buffers keep the retail layout: a 256-byte row stride, Cb in bytes `0..128` and Cr
 //! in bytes `128..256` of each chroma row. The deblocking filter is a display post-process
 //! and is not part of this decoder's output.
@@ -129,6 +142,9 @@ pub struct ModsVideoDecoder {
     table: usize,
     mv_row: Vec<(i32, i32)>,
     intra_flag: bool,
+    part: &'static [PartVlc; 16],
+    /// The retail clamp table's index range: `lo..hi`.
+    clip: (i32, i32),
 }
 
 #[inline]
@@ -156,8 +172,24 @@ fn wr4(p: &mut [u8], i: usize, v: [i32; 4]) -> Result<()> {
 }
 
 impl ModsVideoDecoder {
-    /// Decoder for `width` x `height` frames (multiples of 16, width up to 256).
+    /// Decoder for `N2` / `N3` movies of `width` x `height` frames (multiples of 16, width up
+    /// to 256). See [`Self::for_tag`] for other tags.
     pub fn new(width: u32, height: u32) -> Result<Self> {
+        Self::for_tag(*b"N3", width, height)
+    }
+
+    /// Decoder for a movie with the `MODS` header tag `tag` (`N1`, `N2` or `N3`). Any other tag
+    /// is refused with [`Error::InvalidHeader`].
+    pub fn for_tag(tag: [u8; 2], width: u32, height: u32) -> Result<Self> {
+        let (part, clip) = match &tag {
+            b"N1" => (&PART_N1, (-32, 288)),
+            b"N2" | b"N3" => (&PART, (-64, 320)),
+            _ => {
+                return Err(Error::InvalidHeader(
+                    "MODS tag without a known Vx2 codec build",
+                ))
+            }
+        };
         if width == 0
             || height == 0
             || width > 256
@@ -188,6 +220,8 @@ impl ModsVideoDecoder {
             table: 0,
             mv_row: vec![(0, 0); w / 16 + 2],
             intra_flag: false,
+            part,
+            clip,
         })
     }
 
@@ -317,7 +351,8 @@ impl ModsVideoDecoder {
         pred: (i32, i32),
         mv: &mut (i32, i32),
     ) -> Result<bool> {
-        let (_, _, bits, types, lens) = *PART
+        let (_, _, bits, types, lens) = *self
+            .part
             .iter()
             .find(|p| usize::from(p.0) == w && usize::from(p.1) == h)
             .ok_or(Error::CorruptedData("vx2 block size"))?;
@@ -679,13 +714,13 @@ impl ModsVideoDecoder {
     fn resid8x8(&mut self, br: &mut VxgbBitReader<'_>, p: &mut [u8], b: usize) -> Result<()> {
         self.coeffs = [0; 64];
         self.read_coeffs(br, true)?;
-        idct8_add(&self.coeffs, p, b)
+        idct8_add(&self.coeffs, p, b, self.clip)
     }
 
     fn resid4x4(&mut self, br: &mut VxgbBitReader<'_>, p: &mut [u8], b: usize) -> Result<()> {
         self.coeffs[..16].fill(0);
         self.read_coeffs(br, false)?;
-        idct4_add(&self.coeffs, p, b)
+        idct4_add(&self.coeffs, p, b, self.clip)
     }
 }
 
@@ -956,6 +991,18 @@ fn bilinear(p: &mut [u8], b: usize, n: usize, s: i32) -> Result<()> {
 // ------------------------------------------------------------------------------------------
 // Inverse transforms (H.264 integer 8x8 / 4x4), added to the prediction with clamping.
 
+/// The retail clamp: a table lookup over `clip.0..clip.1`; outside it the retail decoder reads
+/// unrelated memory, so the sample is refused.
+#[inline]
+fn clamp_px(v: i32, clip: (i32, i32)) -> Result<u8> {
+    if v < clip.0 || v >= clip.1 {
+        return Err(Error::CorruptedData(
+            "vx2 sample outside the retail clamp table (retail output undefined)",
+        ));
+    }
+    Ok(v.clamp(0, 255) as u8)
+}
+
 fn idct8_1d(d: [i32; 8]) -> [i32; 8] {
     let a0 = d[0] + d[4];
     let a4 = d[0] - d[4];
@@ -985,7 +1032,7 @@ fn idct8_1d(d: [i32; 8]) -> [i32; 8] {
     ]
 }
 
-fn idct8_add(c: &[i32; 64], p: &mut [u8], b: usize) -> Result<()> {
+fn idct8_add(c: &[i32; 64], p: &mut [u8], b: usize, clip: (i32, i32)) -> Result<()> {
     let mut tmp = [[0i32; 8]; 8];
     for i in 0..8 {
         let mut row = [0i32; 8];
@@ -1005,7 +1052,7 @@ fn idct8_add(c: &[i32; 64], p: &mut [u8], b: usize) -> Result<()> {
             .get_mut(r..r + 8)
             .ok_or(Error::CorruptedData("vx2 writes past the frame buffer"))?;
         for j in 0..8 {
-            px[j] = (i32::from(px[j]) + (o[j] >> 6)).clamp(0, 255) as u8;
+            px[j] = clamp_px(i32::from(px[j]) + (o[j] >> 6), clip)?;
         }
     }
     Ok(())
@@ -1019,7 +1066,7 @@ fn idct4_1d(d: [i32; 4]) -> [i32; 4] {
     [e0 + e3, e1 + e2, e1 - e2, e0 - e3]
 }
 
-fn idct4_add(c: &[i32; 64], p: &mut [u8], b: usize) -> Result<()> {
+fn idct4_add(c: &[i32; 64], p: &mut [u8], b: usize, clip: (i32, i32)) -> Result<()> {
     let mut tmp = [[0i32; 4]; 4];
     for i in 0..4 {
         let mut row = [c[i * 4], c[i * 4 + 1], c[i * 4 + 2], c[i * 4 + 3]];
@@ -1038,8 +1085,63 @@ fn idct4_add(c: &[i32; 64], p: &mut [u8], b: usize) -> Result<()> {
             .get_mut(r..r + 4)
             .ok_or(Error::CorruptedData("vx2 writes past the frame buffer"))?;
         for j in 0..4 {
-            px[j] = (i32::from(px[j]) + (o[j] >> 6)).clamp(0, 255) as u8;
+            px[j] = clamp_px(i32::from(px[j]) + (o[j] >> 6), clip)?;
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tags() {
+        for t in [*b"N1", *b"N2", *b"N3"] {
+            assert!(ModsVideoDecoder::for_tag(t, 256, 192).is_ok());
+        }
+        for t in [*b"N0", *b"N4", *b"VX", [0, 0]] {
+            assert!(matches!(
+                ModsVideoDecoder::for_tag(t, 256, 192),
+                Err(Error::InvalidHeader(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn clamp_table_ranges() {
+        for (clip, lo, hi) in [((-64, 320), -64, 319), ((-32, 288), -32, 287)] {
+            assert_eq!(clamp_px(lo, clip), Ok(0));
+            assert_eq!(clamp_px(hi, clip), Ok(255));
+            assert_eq!(clamp_px(100, clip), Ok(100));
+            assert!(clamp_px(lo - 1, clip).is_err());
+            assert!(clamp_px(hi + 1, clip).is_err());
+        }
+    }
+
+    /// Every block-type table is a complete prefix code over its peek width, each used type's
+    /// length matches the run of entries it fills, and both builds share the partition tree.
+    #[test]
+    fn partition_codes_are_complete() {
+        for part in [&PART, &PART_N1] {
+            for &(w, h, bits, types, lens) in part {
+                assert_eq!(types.len(), 1 << bits, "{w}x{h}");
+                let mut i = 0;
+                while i < types.len() {
+                    let t = usize::from(types[i]);
+                    let len = lens[t];
+                    assert!(len >= 1 && len <= bits, "{w}x{h} type {t}");
+                    let span = 1usize << (bits - len);
+                    assert_eq!(i % span, 0);
+                    assert!(types[i..i + span].iter().all(|&x| usize::from(x) == t));
+                    i += span;
+                }
+            }
+        }
+        for (a, b) in PART.iter().zip(PART_N1.iter()) {
+            assert_eq!((a.0, a.1), (b.0, b.1));
+            let used = |p: &PartVlc| -> Vec<bool> { p.4.iter().map(|&l| l != 0).collect() };
+            assert_eq!(used(a), used(b), "{}x{} type set", a.0, a.1);
+        }
+    }
 }

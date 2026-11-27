@@ -459,8 +459,8 @@ impl Digest for ModsVideo {
             Some(name) => Some(companion("mobiclip-ds-mods-video", name)?),
             None => None,
         };
-        let mut dec =
-            ModsVideoDecoder::new(h.width, h.height).map_err(|e| malformed("decoder", e))?;
+        let mut dec = ModsVideoDecoder::for_tag(h.tag, h.width, h.height)
+            .map_err(|e| malformed("decoder", e))?;
         let mut frame = vec![0u8; dec.i420_frame_size()];
         let mut all = Vec::new();
         let (mut frames, mut video_bytes, mut keys) = (0usize, 0usize, 0usize);

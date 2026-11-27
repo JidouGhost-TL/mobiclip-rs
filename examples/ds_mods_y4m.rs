@@ -18,7 +18,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let data = std::fs::read(&a[1])?;
     let movie = ModsMovie::parse(&data)?;
     let h = movie.header;
-    let mut dec = ModsVideoDecoder::new(h.width, h.height)?;
+    let mut dec = ModsVideoDecoder::for_tag(h.tag, h.width, h.height)?;
     let mut out: Box<dyn Write> = if a[2] == "-" {
         Box::new(std::io::BufWriter::new(std::io::stdout().lock()))
     } else {
